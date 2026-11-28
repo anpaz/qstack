@@ -45,7 +45,37 @@ def test_pauliverse_checks_the_emitted_gate_site(tmp_path, lowering, expected):
     gate_rule, = (rule for rule in step.witness.rules if rule.kind == "gate")
     gate, = (item for item in report.rules if item.rule == gate_rule.id)
     assert (gate.status, gate.backend, gate.sites) == (expected, "pauliverse", ("main:n1",))
-    assert report.status == ("REFUTED" if expected == "REFUTED" else "UNSUPPORTED")
+    assert report.status == ("REFUTED" if expected == "REFUTED" else "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS")
+    by_kind = {rule.kind: next(item for item in report.rules if item.rule == rule.id) for rule in step.witness.rules}
+    if expected == "VERIFIED":
+        assert by_kind["allocation"].status == "VERIFIED"
+        assert by_kind["measurement"].status == "VERIFIED"
+        decoder, = by_kind["measurement"].obligations
+        assert decoder.outcomes == {"000": 0, "111": 1}
+        assert decoder.preserves_context
+    elif lowering is XUnderHadamardBasis:
+        assert by_kind["allocation"].status == "REFUTED"
+
+
+@pytest.mark.parametrize(("lowering", "gates", "expected"), [
+    (Rep3BitLowering, "h q[0];", "REFUTED"),
+    (Rep3BitLowering, "s q[0];", "REFUTED"),
+    (Rep3BitLowering, "cx q[0],q[1];", "VERIFIED"),
+    (Rep3BitLowering, "cz q[0],q[1];", "VERIFIED"),
+    (Rep3PhaseLowering, "h q[0];", "REFUTED"),
+    (Rep3PhaseLowering, "cx q[0],q[1];", "REFUTED"),
+])
+def test_rep3_classifies_existing_gate_rewrites(lowering, gates, expected):
+    if not any(backend.name == "pauliverse" for backend in installed_rule_backends()):
+        pytest.skip("install ./verifiers/pauliverse")
+    source = compile_qasm(f'''QSTACKQASM 0.1;
+include "qstack/cliffords.inc";
+qubit[2] q; bit[2] c;
+{gates} measure q[0] -> c[0]; measure q[1] -> c[1];''')
+    step = lowering().run(source)
+    gate, = (rule for rule in step.witness.rules if rule.kind == "gate")
+    result, = (item for item in verify(step).rules if item.rule == gate.id)
+    assert (result.status, result.backend) == (expected, "pauliverse")
 
 
 @pytest.mark.parametrize("lowering", [Rep3BitLowering, XUnderHadamardBasis])

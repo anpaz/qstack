@@ -129,6 +129,12 @@ def witness_from_replacements(
             elif not encoding.is_identity and isinstance(source_op, MeasureOp):
                 kind = "measurement"
             elif (
+                source_ops
+                and all(isinstance(op, UnitaryGateOp) for op in replacement.source_operations)
+                and any(isinstance(op, SelectOp) for op in replacement.target_operations)
+            ):
+                kind = "fixup"
+            elif (
                 not encoding.is_identity
                 and isinstance(source_op, (CallOp, ReturnOp, SelectOp))
                 and len(target_ops) == 1

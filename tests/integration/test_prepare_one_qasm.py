@@ -81,6 +81,8 @@ def test_rep3_witness_covers_widened_recursive_selector() -> None:
     report = verify(result, backends=())
     assert report.status == "UNSUPPORTED"
     assert report.kernels and all(kernel.status == "VERIFIED" for kernel in report.kernels)
+    verdicts = {item.rule: item for item in report.rules}
+    assert (verdicts[selector_rule.id].status, verdicts[selector_rule.id].backend) == ("VERIFIED", "structural")
 
 
 @pytest.mark.skipif(shutil.which("dot") is None, reason="HTML graph export uses Graphviz")

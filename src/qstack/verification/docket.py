@@ -309,6 +309,25 @@ def _rule_panel(
             for attempt in report.attempts
         )
         backend += f'<details><summary>Backends tried</summary><ol class="sites">{attempts}</ol></details>'
+    if report and report.obligations:
+        for obligation in report.obligations:
+            rows = "".join(
+                f"<li><code>{escape(bits)}</code> → <code>{escape(str(value))}</code></li>"
+                for bits, value in sorted(obligation.outcomes.items())
+            )
+            context = " The callback must preserve its context." if obligation.preserves_context else ""
+            backend += (
+                f'<details><summary>Classical obligation for <code>@{escape(obligation.symbol)}</code></summary>'
+                f'<p>Required {escape(obligation.kind)} outputs for reachable inputs.{context}</p>'
+                f'<ul class="sites">{rows}</ul></details>'
+            )
+    if report and report.cases:
+        cases = "".join(
+            f"<li><code>@{escape(case.selector)}</code> selects <code>{escape(case.label)}</code> "
+            f"(<code>@{escape(case.kernel)}</code>) {_status(case.status)} · {escape(case.detail)}</li>"
+            for case in report.cases
+        )
+        backend += f'<details><summary>Correction cases</summary><ul class="sites">{cases}</ul></details>'
     diagrams = "".join(
         f'<section><h3>{side} pattern</h3><div class="graph-frame" role="region" '
         f'aria-label="{side} pattern" tabindex="0">{_pattern_graph(pattern).svg(dot, f"{link}-{side}")}</div></section>'

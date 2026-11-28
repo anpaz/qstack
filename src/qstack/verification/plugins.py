@@ -8,11 +8,32 @@ from functools import cached_property
 from importlib.metadata import EntryPoint, entry_points
 from typing import Literal, Mapping, Protocol
 
-from qstack.verification.model import CircuitRule
+from qstack.callbacks import resolve_callback
+from qstack.verification.model import CircuitRule, InstrumentRule
 
 Status = Literal["VERIFIED", "REFUTED", "UNSUPPORTED"]
 EncodingKind = Literal["identity", "stabilizer"]
 _IDENTITY_ONLY = ("identity",)
+_GATE_ONLY = ("gate",)
+
+
+@dataclass(frozen=True)
+class CallbackObligation:
+    kind: Literal["decoder", "selector"]
+    symbol: str
+    source: str
+    implementation: str
+    outcomes: dict[str, int | str]
+    preserves_context: bool = True
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    selector: str
+    label: str
+    kernel: str
+    status: Status
+    detail: str
 
 
 @dataclass(frozen=True)
@@ -40,6 +61,9 @@ class RuleResult:
     configuration: dict[str, object] = field(default_factory=dict)
     sites: tuple[str, ...] = ()
     attempts: tuple[BackendAttempt, ...] | None = None
+    obligations: tuple[CallbackObligation, ...] = ()
+    cases: tuple[CaseResult, ...] = ()
+    covered_kernels: tuple[str, ...] = ()
 
 
 class RuleBackend(Protocol):
@@ -47,12 +71,18 @@ class RuleBackend(Protocol):
 
     name: str
 
-    def check(self, rule: CircuitRule) -> RuleResult: ...
+    def check(self, rule: CircuitRule | InstrumentRule) -> RuleResult: ...
 
 
 def supports_encoding(backend: RuleBackend, encoding: EncodingKind) -> bool:
     supported = getattr(backend, "supported_encodings", _IDENTITY_ONLY)
     return isinstance(supported, tuple) and encoding in supported
+
+
+def supports_rule(backend: RuleBackend, rule: CircuitRule | InstrumentRule) -> bool:
+    kinds = getattr(backend, "supported_rule_kinds", _GATE_ONLY)
+    kind = rule.kind if isinstance(rule, InstrumentRule) else "gate"
+    return isinstance(kinds, tuple) and kind in kinds
 
 
 @dataclass(frozen=True)
@@ -78,13 +108,23 @@ class ExternalRuleBackend:
             return _IDENTITY_ONLY
         return supported if isinstance(supported, tuple) else ()
 
-    def check(self, rule: CircuitRule) -> RuleResult:
+    @cached_property
+    def supported_rule_kinds(self) -> tuple[str, ...]:
+        try:
+            kinds = getattr(self._checker, "supported_rule_kinds", _GATE_ONLY)
+        except Exception:
+            return _GATE_ONLY
+        return kinds if isinstance(kinds, tuple) else ()
+
+    def check(self, rule: CircuitRule | InstrumentRule) -> RuleResult:
         try:
             encoding_kind = "identity" if rule.encoding.is_identity else "stabilizer"
             if not supports_encoding(self, encoding_kind):
                 return RuleResult(
                     rule.id, self.name, "UNSUPPORTED", f"backend does not support {encoding_kind} encodings"
                 )
+            if not supports_rule(self, rule):
+                return RuleResult(rule.id, self.name, "UNSUPPORTED", "backend does not support this rule kind")
             data = asdict(rule)
             if rule.encoding.is_identity:
                 # Preserve the existing plugin payload for ordinary rules.
@@ -110,8 +150,26 @@ class ExternalRuleBackend:
                 raise ValueError("verifier raw result is not a string")
             if backend_version is not None and not isinstance(backend_version, str):
                 raise ValueError("verifier version is not a string")
+            obligations = []
+            for obligation in verdict.get("obligations", ()):
+                symbol = obligation["symbol"]
+                identity = resolve_callback(symbol)
+                outcomes = obligation["outcomes"]
+                kind = obligation["kind"]
+                if kind not in ("decoder", "selector") or not isinstance(outcomes, dict):
+                    raise ValueError("invalid callback obligation")
+                obligations.append(CallbackObligation(kind, symbol, identity.source, identity.implementation, outcomes))
+            cases = tuple(CaseResult(**case) for case in verdict.get("cases", ()))
+            if any(case.status not in ("VERIFIED", "REFUTED", "UNSUPPORTED") for case in cases):
+                raise ValueError("invalid correction case verdict")
+            covered = tuple(verdict.get("covered_kernels", ()))
+            if any(not isinstance(name, str) for name in covered):
+                raise ValueError("invalid checked kernel name")
             json.dumps(verdict, allow_nan=False)
-            return RuleResult(rule.id, self.name, status, detail, raw_result, backend_version, configuration)
+            return RuleResult(
+                rule.id, self.name, status, detail, raw_result, backend_version, configuration,
+                obligations=tuple(obligations), cases=cases, covered_kernels=covered,
+            )
         except Exception as exc:
             return RuleResult(rule.id, self.name, "UNSUPPORTED", f"external verifier failed: {exc}")
 

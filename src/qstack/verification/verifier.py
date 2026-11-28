@@ -6,26 +6,39 @@ import json
 import logging
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Sequence
+from typing import Literal, Sequence
 
 from qstack.compilation import ArtifactError, CompilationResult, load_artifact, module_text, parse_module
 from qstack.verification.plugins import (
     BackendAttempt,
+    CallbackObligation,
+    CaseResult,
     RuleBackend,
     RuleResult,
     Status,
     installed_rule_backends,
     supports_encoding,
+    supports_rule,
 )
 from qstack.verification.rules import check_structural_rule
 from qstack.verification.witness_check import KernelResult, WitnessError, check_witness_structure
 
 logger = logging.getLogger("qstack.verification")
+StepStatus = Status | Literal["VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"]
+
+
+def _with_correction_case_status(result: RuleResult) -> RuleResult:
+    if result.status != "REFUTED" and any(case.status == "REFUTED" for case in result.cases):
+        return replace(result, status="REFUTED", detail="one or more correction cases were refuted")
+    if result.status == "VERIFIED" and any(case.status == "UNSUPPORTED" for case in result.cases):
+        detail = f"{result.detail.rstrip('.')}. One or more correction cases are unsupported."
+        return replace(result, status="UNSUPPORTED", detail=detail)
+    return result
 
 
 @dataclass(frozen=True)
 class VerificationReport:
-    status: Status
+    status: StepStatus
     detail: str
     artifact_path: str | None
     rules: tuple[RuleResult, ...] = ()
@@ -62,7 +75,10 @@ class VerificationReport:
                 attempts = rule.get("attempts")
                 if attempts is not None:
                     rule["attempts"] = tuple(BackendAttempt(**attempt) for attempt in attempts)
-                rules.append(RuleResult(**rule))
+                rule["obligations"] = tuple(CallbackObligation(**item) for item in rule.get("obligations", ()))
+                rule["cases"] = tuple(CaseResult(**item) for item in rule.get("cases", ()))
+                rule["covered_kernels"] = tuple(rule.get("covered_kernels", ()))
+                rules.append(_with_correction_case_status(RuleResult(**rule)))
             kernels = tuple(KernelResult(**kernel) for kernel in data.pop("kernels", []))
             if data.get("available_backends") is not None:
                 data["available_backends"] = tuple(data["available_backends"])
@@ -157,7 +173,7 @@ def verify(
     results: list[RuleResult] = []
     for rule in artifact.witness.rules:
         sites = tuple(claim.id for claim in artifact.witness.claims if claim.rule == rule.id)
-        checked_rule = check_structural_rule(rule, source, encoding)
+        checked_rule = check_structural_rule(rule, source, target, encoding)
         attempts: list[BackendAttempt] = []
         if isinstance(checked_rule, RuleResult):
             outcome = checked_rule
@@ -167,29 +183,61 @@ def verify(
                 rule.id,
                 "none",
                 "UNSUPPORTED",
-                f"no configured rule backend supports {encoding_kind} encodings",
+                f"no configured rule backend supports {encoding_kind} encodings for {rule.kind} rules",
             )
             for backend in configured:
-                if not supports_encoding(backend, encoding_kind):
+                if not supports_encoding(backend, encoding_kind) or not supports_rule(backend, checked_rule):
                     continue
-                outcome = backend.check(checked_rule)
-                attempts.append(BackendAttempt.from_result(outcome))
-                logger.debug("rule %s at %s: %s %s", rule.id, sites, outcome.status, outcome.detail)
-                if outcome.status != "UNSUPPORTED":
+                candidate = _with_correction_case_status(backend.check(checked_rule))
+                attempts.append(BackendAttempt.from_result(candidate))
+                logger.debug("rule %s at %s: %s %s", rule.id, sites, candidate.status, candidate.detail)
+                if candidate.status != "UNSUPPORTED":
+                    outcome = candidate
                     break
+                # Keep case evidence when a later backend can only decline.
+                if candidate.cases or not outcome.cases:
+                    outcome = candidate
         results.append(replace(outcome, sites=sites, attempts=tuple(attempts)))
+    checked_helpers = {}
+    callback_rows: dict[tuple[str, str], int | str] = {}
+    conflicting_rows = False
+    for item in results:
+        if item.status != "VERIFIED" and not (
+            item.status == "UNSUPPORTED" and any(case.status == "VERIFIED" for case in item.cases)
+        ):
+            continue
+        checked_helpers.update(dict.fromkeys(item.covered_kernels, item.backend))
+        checked_helpers.update({case.kernel: item.backend for case in item.cases if case.status == "VERIFIED"})
+        for obligation in item.obligations:
+            for bits, required in obligation.outcomes.items():
+                key = obligation.symbol, bits
+                if callback_rows.setdefault(key, required) != required:
+                    conflicting_rows = True
+    kernels = [
+        KernelResult(kernel.kernel, "VERIFIED", f"checked by {checked_helpers[kernel.kernel]} in a fixup rule")
+        if kernel.kernel in artifact.witness.introduced_kernels and kernel.kernel in checked_helpers
+        else kernel
+        for kernel in kernels
+    ]
+    cases = tuple(case for item in results for case in item.cases)
     if any(item.status == "REFUTED" for item in results):
-        status: Status = "REFUTED"
+        status: StepStatus = "REFUTED"
         detail = "one or more rules were refuted"
-    elif artifact.witness.introduced_kernels:
+    elif any(case.status == "UNSUPPORTED" for case in cases):
         status = "UNSUPPORTED"
-        detail = "introduced kernels could not be verified"
+        detail = "unreached correction cases need error tags"
     elif any(item.status == "UNSUPPORTED" for item in results):
         status = "UNSUPPORTED"
         detail = "one or more rules could not be checked"
-    elif not encoding.is_identity:
+    elif any(kernel.status == "UNSUPPORTED" for kernel in kernels):
         status = "UNSUPPORTED"
-        detail = "only individual encoded gate rules are currently verified"
+        detail = "introduced kernels could not be verified"
+    elif conflicting_rows:
+        status = "UNSUPPORTED"
+        detail = "independently derived selector tables disagree on a common input"
+    elif any(item.obligations for item in results):
+        status = "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
+        detail = "quantum rules verified with pending callback obligations"
     else:
         status = "VERIFIED"
         detail = "claim graphs and rules verified"

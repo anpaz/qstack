@@ -47,20 +47,23 @@ qstack's structure, types, and linearity, raising on invalid IR. The frontend
 and compiler passes call it automatically.
 
 `verify(result)` independently checks a compiler pass using its source, target, and
-transformation witness. It reports `VERIFIED`, `REFUTED`, or `UNSUPPORTED`.
+transformation witness. It reports `VERIFIED`,
+`VERIFIED_MODULO_CLASSICAL_OBLIGATIONS`, `REFUTED`, or `UNSUPPORTED`.
 Passes declare an `Encoding`, which determines the qubit bundle width
 and defaults to the one-qubit identity encoding. With the optional
 [Pauliverse checker](verifiers/pauliverse/) installed, `verify` reports whether
-each supported gate implements its logical action. Encoded preparation and
-measurement remain unsupported, so inspect `report.rules` for individual
-verdicts. See the [Rep3 notebook](examples/rep3_demo.ipynb) for a working example.
+each supported rewrite implements its logical action. Inspect `report.rules`
+for individual verdicts, derived decoder and selector obligations, and
+correction cases that need error tags. See the [Rep3 notebook](examples/rep3_demo.ipynb)
+for a working example.
 
 For circuit checks, install a verifier such as
 [Quivalence](verifiers/quivalence/) (`pip install ./verifiers/quivalence`) or
 [MQT QCEC](verifiers/qcec/). Installed verifiers are discovered automatically.
 Use `qstack.verification.installed_rule_backends()` to list them. Each backend's
-`supported_encodings` indicates whether it can receive gate rules under
-`identity`, nonidentity stabilizer encodings (`stabilizer`), or both.
+`supported_encodings` indicates whether it handles `identity`, nonidentity
+stabilizer encodings (`stabilizer`), or both. Its `supported_rule_kinds` lists
+the semantic checks it supports.
 See the [verification design](docs/verification-design.md) for details.
 
 ## Installation

@@ -1,5 +1,7 @@
 from dataclasses import replace
 
+import pytest
+
 from qstack.compilation import CompilationResult
 from qstack.dialect.core import AllocOp, CallOp, DecoderOp, KernelOp, SelectOp, SelectorOp
 from qstack.passes.steane import lower_steane, steane_decode_bits
@@ -7,7 +9,7 @@ from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
 from qstack.validation import validate_module
-from qstack.verification import verify
+from qstack.verification import VerificationReport, installed_rule_backends, verify
 
 _PROGRAM = '''QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
@@ -31,7 +33,7 @@ def test_steane_generates_named_syndrome_kernels_and_executes() -> None:
     assert Machine(num_qubits=10, registry=registry).single_shot(output) == [1]
 
 
-def test_steane_reports_unsupported_rewrites_and_introduced_kernels(tmp_path) -> None:
+def test_steane_witness_records_fixups_and_introduced_kernels(tmp_path) -> None:
     source = CompilationResult.from_module(lower(parse(_PROGRAM)))
     result = lower_steane(source, CallbackRegistry()).save(tmp_path / "steane.json")
     loaded = CompilationResult.load(result.artifact_path)
@@ -41,7 +43,7 @@ def test_steane_reports_unsupported_rewrites_and_introduced_kernels(tmp_path) ->
     assert len(witness.introduced_kernels) == 17
     assert {claim.kernel for claim in witness.claims} == {"main"}
 
-    correction, = (rule for rule in witness.rules if rule.kind == "unsupported")
+    correction, = (rule for rule in witness.rules if rule.kind == "fixup")
     assert [op.name for op in correction.source.operations] == ["cliffords.x"]
     assert any(op.name == "qstack.select" for op in correction.target.operations)
 
@@ -59,6 +61,47 @@ def test_steane_reports_unsupported_rewrites_and_introduced_kernels(tmp_path) ->
     report = verify(forged, backends=())
     assert report.status == "REFUTED"
     assert "introduced kernels do not match the target" in report.detail
+
+
+@pytest.mark.parametrize(("gate", "unsupported_count", "helper"), [
+    ("x q[0];", 7, "bit_syndrome"),
+    ("h q[0];", 7, "bit_syndrome"),
+    ("z q[0];", 7, "phase_syndrome"),
+    ("cx q[0],q[1];", 14, "bit_syndrome"),
+])
+def test_steane_verifies_noiseless_fixup_and_reports_unreachable_cases(tmp_path, gate, unsupported_count, helper):
+    if not any(backend.name == "pauliverse" for backend in installed_rule_backends()):
+        pytest.skip("install ./verifiers/pauliverse")
+    source = lower(parse(f'''QSTACKQASM 0.1;
+include "qstack/cliffords.inc";
+qubit[2] q; bit[2] c;
+{gate} measure q[0] -> c[0]; measure q[1] -> c[1];'''))
+    step = lower_steane(source, CallbackRegistry())
+    report = verify(step)
+    assert report.status == "UNSUPPORTED"
+    assert report.detail == "unreached correction cases need error tags"
+    verdicts = {item.rule: item for item in report.rules}
+    for rule in step.witness.rules:
+        assert verdicts[rule.id].status == ("UNSUPPORTED" if rule.kind == "fixup" else "VERIFIED")
+
+    fixup, = (verdicts[rule.id] for rule in step.witness.rules if rule.kind == "fixup")
+    assert fixup.backend == "pauliverse"
+    assert "all reachable noiseless branches implement the logical operation" in fixup.detail
+    selector, = fixup.obligations
+    assert selector.outcomes == {"000": "none"}
+    assert selector.symbol == "steane.1:syndrome"
+    assert selector.implementation == "steane:syndrome"
+    assert sum(case.status == "UNSUPPORTED" for case in fixup.cases) == unsupported_count
+    assert all((case.label == "none") == (case.status == "VERIFIED") for case in fixup.cases)
+    assert {kernel.kernel for kernel in report.kernels if kernel.status == "VERIFIED"} == {
+        "main", "__qstack_steane_1_identity", f"__qstack_steane_1_{helper}",
+    }
+    measurement, = (verdicts[rule.id] for rule in step.witness.rules if rule.kind == "measurement")
+    decoder, = measurement.obligations
+    assert len(decoder.outcomes) == 16
+    assert all(bits.count("1") % 2 == bit for bits, bit in decoder.outcomes.items())
+    report.save(tmp_path / "report.json")
+    assert VerificationReport.load(tmp_path / "report.json") == report
 
 
 def test_steane_decoder_corrects_one_bit_fault() -> None:

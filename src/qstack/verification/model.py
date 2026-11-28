@@ -163,7 +163,7 @@ class Rule:
     source: Pattern
     target: Pattern
     kind: Literal[
-        "identity", "gate", "inline", "allocation", "measurement", "widening", "unsupported",
+        "identity", "gate", "inline", "allocation", "measurement", "widening", "fixup", "unsupported",
     ]
     callee: str | None = None
 
@@ -184,6 +184,51 @@ class CircuitRule:
     source: Circuit
     target: Circuit
     encoding: Encoding = field(default_factory=Encoding.identity)
+
+
+@dataclass(frozen=True)
+class Measurement:
+    wire: int
+
+
+@dataclass(frozen=True)
+class Correction:
+    kernel: str
+    circuit: Circuit
+
+
+@dataclass(frozen=True)
+class Selection:
+    symbol: str
+    outcomes: tuple[int, ...]
+    wires: tuple[int, ...]
+    cases: dict[str, Correction]
+
+
+@dataclass(frozen=True)
+class Instrument:
+    """A physical circuit with allocated wires and ordered measurements."""
+
+    width: int
+    operations: tuple[Gate | Measurement | Selection, ...]
+    outputs: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class DecoderUse:
+    symbol: str
+    outcomes: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class InstrumentRule:
+    id: str
+    kind: Literal["allocation", "measurement", "fixup"]
+    target: Instrument
+    encoding: Encoding
+    source: Circuit | None = None
+    decoder: DecoderUse | None = None
+    helpers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

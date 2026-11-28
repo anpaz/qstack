@@ -2,18 +2,60 @@
 
 from __future__ import annotations
 
-from xdsl.dialects.builtin import ModuleOp, SymbolRefAttr
+from dataclasses import replace
+
+from xdsl.context import Context
+from xdsl.dialects.builtin import DenseArrayBase, ModuleOp, SymbolRefAttr, i32
+from xdsl.irdl import AttrSizedOperandSegments
+from xdsl.parser import Parser
 
 from qstack.dialect.core import KernelOp
 from qstack.encoding import Encoding
-from qstack.verification.model import CircuitRule, Rule, ValueRef
-from qstack.verification.patterns import extract_pattern, has_qubits, pattern_circuit
+from qstack.verification.instruments import UnsupportedInstrument, project_instrument
+from qstack.verification.model import CircuitRule, InstrumentRule, Pattern, Rule, ValueRef
+from qstack.verification.patterns import QUBIT, extract_pattern, has_qubits, pattern_circuit
 from qstack.verification.plugins import RuleResult
 from qstack.verification.witness_check import _callback_sources
 
 
-def check_structural_rule(rule: Rule, source: ModuleOp, encoding: Encoding) -> RuleResult | CircuitRule:
-    """Syntactic rules are built in; only gate rules go to circuit backends."""
+def _widen(pattern: Pattern, width: int, target_hosts: tuple[str, ...]) -> Pattern:
+    op, = pattern.operations
+
+    def expand(types: tuple[str, ...], *, arguments: bool):
+        ports = {}
+        expanded = []
+        for index, typ in enumerate(types):
+            count = width if typ == QUBIT else 1
+            slots = range(len(expanded), len(expanded) + count)
+            if arguments:
+                ports[ValueRef("arg", index)] = tuple(ValueRef("arg", slot) for slot in slots)
+            else:
+                ports[ValueRef("result", 0, index)] = tuple(ValueRef("result", 0, slot) for slot in slots)
+            expanded.extend([typ] * count)
+        return tuple(expanded), ports
+
+    inputs, args = expand(pattern.inputs, arguments=True)
+    result_types, results = expand(op.result_types, arguments=False)
+    operands = tuple(port for ref in op.operands for port in args[ref])
+    ports = args | results
+    outputs = tuple(port for ref in pattern.outputs for port in ports[ref])
+    properties = op.properties
+    if op.name == "qstack.select":
+        segments = AttrSizedOperandSegments.attribute_name
+        props = dict(properties)
+        sizes = Parser(Context(), props[segments]).parse_attribute()
+        assert isinstance(sizes, DenseArrayBase)
+        bit_count, _ = sizes.get_values()
+        props[segments] = str(DenseArrayBase.from_list(i32, [bit_count, len(operands) - bit_count]))
+        properties = tuple(sorted(props.items()))
+    return Pattern(inputs, (replace(op, operands=operands, result_types=result_types,
+                                    properties=properties, hosts=target_hosts),), outputs)
+
+
+def check_structural_rule(
+    rule: Rule, source: ModuleOp, target: ModuleOp, encoding: Encoding,
+) -> RuleResult | CircuitRule | InstrumentRule:
+    """Check syntactic rules and project semantic rules for a backend."""
     def verdict(status, detail):
         return RuleResult(rule.id, "structural", status, detail)
 
@@ -35,8 +77,25 @@ def check_structural_rule(rule: Rule, source: ModuleOp, encoding: Encoding) -> R
             return verdict("REFUTED", str(exc))
     if rule.kind == "unsupported":
         return verdict("UNSUPPORTED", "no rule verifier supports this rewrite shape")
-    if rule.kind in ("allocation", "measurement", "widening"):
-        return verdict("UNSUPPORTED", f"{rule.kind} rule check is not implemented")
+    if rule.kind in ("allocation", "measurement", "fixup"):
+        try:
+            return project_instrument(rule, source, target, encoding)
+        except UnsupportedInstrument as exc:
+            return verdict("UNSUPPORTED", str(exc))
+        except (ValueError, KeyError) as exc:
+            return verdict("REFUTED", str(exc))
+    if rule.kind == "widening":
+        if (
+            encoding.is_identity or rule.callee is not None
+            or len(rule.source.operations) != 1 or len(rule.target.operations) != 1
+            or rule.source.operations[0].name not in ("qstack.call", "qstack.select", "qstack.return")
+        ):
+            return verdict("REFUTED", "widening requires one call, select, or return under an encoding")
+        old, new = rule.source.operations[0], rule.target.operations[0]
+        # Widened callees can use new callbacks. The claim graph checks old host traces.
+        if not set(old.hosts) <= set(new.hosts) or _widen(rule.source, encoding.physical_qubits, new.hosts) != rule.target:
+            return verdict("REFUTED", "widening does not preserve the operation and ordered ports")
+        return verdict("VERIFIED", "operation preserved with ordered qubit bundles")
     if rule.kind == "inline":
         if not encoding.is_identity:
             return verdict("REFUTED", "an inline rule requires the identity encoding")
