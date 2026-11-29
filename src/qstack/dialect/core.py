@@ -7,7 +7,7 @@ opaque callback declarations. The dialect deliberately does *not* use the
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import ClassVar, Protocol, runtime_checkable
 
 import numpy as np
@@ -19,13 +19,14 @@ from xdsl.dialects.builtin import (
     SymbolNameConstraint,
     SymbolRefAttr,
 )
-from xdsl.ir import Dialect, ParametrizedAttribute, Region, SSAValue, TypeAttribute
+from xdsl.ir import Attribute, Dialect, ParametrizedAttribute, Region, SSAValue, TypeAttribute
 from xdsl.irdl import (
     AttrSizedOperandSegments,
     IRDLOperation,
     irdl_attr_definition,
     irdl_op_definition,
     operand_def,
+    opt_prop_def,
     prop_def,
     region_def,
     result_def,
@@ -33,9 +34,17 @@ from xdsl.irdl import (
     var_operand_def,
     var_result_def,
 )
-from xdsl.parser import Parser
+from xdsl.irdl.declarative_assembly_format import (
+    AttributeVariable,
+    CustomDirective,
+    ParsingState,
+    PrintingState,
+    irdl_custom_directive,
+)
+from xdsl.parser import AttrParser, Parser
 from xdsl.printer import Printer
 from xdsl.traits import HasParent, IsolatedFromAbove, IsTerminator, SymbolOpInterface
+from xdsl.utils.exceptions import VerifyException
 
 
 @runtime_checkable
@@ -74,10 +83,48 @@ class KernelSignatureAttr(ParametrizedAttribute):
     results: ArrayAttr
 
     @classmethod
-    def from_lists(
-        cls, inputs: Sequence[object], results: Sequence[object]
-    ) -> "KernelSignatureAttr":
+    def from_lists(cls, inputs: Sequence[object], results: Sequence[object]) -> "KernelSignatureAttr":
         return cls(ArrayAttr(inputs), ArrayAttr(results))
+
+
+@irdl_attr_definition
+class FixesAttr(ParametrizedAttribute):
+    """``#qstack.fixes<qubit, pauli>``: the error a select case is for.
+
+    It sits on a case's label in ``qstack.select``, as in
+    ``{"0" #qstack.fixes<0, X> = @fix}``.  It claims that running the case
+    kernel right after the Pauli error ``pauli`` on the select's case argument
+    ``qubit`` restores the state.  Verification checks the case with that
+    error injected immediately before it.
+    """
+
+    name = "qstack.fixes"
+
+    qubit: IntAttr
+    pauli: StringAttr
+
+    def __init__(self, qubit: int | IntAttr, pauli: str | StringAttr) -> None:
+        super().__init__(
+            qubit if isinstance(qubit, IntAttr) else IntAttr(qubit),
+            pauli if isinstance(pauli, StringAttr) else StringAttr(pauli),
+        )
+
+    def verify(self) -> None:
+        if self.qubit.data < 0:
+            raise VerifyException("qstack.fixes names a negative qubit")
+        if self.pauli.data not in ("X", "Y", "Z"):
+            raise VerifyException(f"qstack.fixes names {self.pauli.data!r}, not X, Y or Z")
+
+    @classmethod
+    def parse_parameters(cls, parser: AttrParser) -> Sequence[Attribute]:
+        with parser.in_angle_brackets():
+            qubit = parser.parse_integer(allow_boolean=False, allow_negative=False)
+            parser.parse_punctuation(",")
+            pauli = parser.parse_identifier()
+        return (IntAttr(qubit), StringAttr(pauli))
+
+    def print_parameters(self, printer: Printer) -> None:
+        printer.print_string(f"<{self.qubit.data}, {self.pauli.data}>")
 
 
 @irdl_op_definition
@@ -166,9 +213,7 @@ class _CallbackDeclarationOp(IRDLOperation):
     def __init__(self, name: str, arity: int) -> None:
         if arity < self.MINIMUM_ARITY:
             raise ValueError(f"{self.name} @{name} requires at least {self.MINIMUM_ARITY} bit inputs")
-        super().__init__(
-            properties={"sym_name": StringAttr(name), "arity": IntAttr(arity)}
-        )
+        super().__init__(properties={"sym_name": StringAttr(name), "arity": IntAttr(arity)})
 
     @classmethod
     def parse(cls, parser: Parser) -> "_CallbackDeclarationOp":
@@ -277,9 +322,7 @@ class CallOp(IRDLOperation):
     arguments = var_operand_def()
     results_ = var_result_def()
 
-    assembly_format = (
-        "$callee `(` $arguments `)` attr-dict `:` functional-type($arguments, $results_)"
-    )
+    assembly_format = "$callee `(` $arguments `)` attr-dict `:` functional-type($arguments, $results_)"
 
     def __init__(
         self,
@@ -325,14 +368,72 @@ class DecodeOp(IRDLOperation):
         )
 
 
+@irdl_custom_directive
+class SelectCases(CustomDirective):
+    """A select's case map, ``{label = @kernel, ...}``, with each tag on its label.
+
+    A tagged case reads ``"0" #qstack.fixes<0, X> = @fix``.  Kernels are kept
+    in the ``cases`` property and tags in the optional ``fixes`` property,
+    both keyed by label.
+    """
+
+    cases: AttributeVariable
+    fixes: AttributeVariable
+
+    def parse(self, parser: Parser, state: ParsingState) -> bool:
+        cases: dict[str, Attribute] = {}
+        tags: dict[str, Attribute] = {}
+
+        def parse_case() -> None:
+            label = parser.parse_optional_identifier_or_str_literal()
+            if label is None:
+                parser.raise_error("expected a select case label")
+            if label in cases:
+                parser.raise_error(f"duplicate select case {label!r}")
+            if parser.parse_optional_punctuation("=") is None:
+                tags[label] = parser.parse_attribute()
+                parser.parse_punctuation("=")
+            cases[label] = parser.parse_attribute()
+
+        parser.parse_comma_separated_list(Parser.Delimiter.BRACES, parse_case)
+        self.cases.set(state, DictionaryAttr(cases))
+        if tags:
+            self.fixes.set(state, DictionaryAttr(tags))
+        return True
+
+    def print(self, printer: Printer, state: PrintingState, op: IRDLOperation) -> None:
+        cases = self.cases.get(op)
+        tags = self.fixes.get(op)
+        assert isinstance(cases, DictionaryAttr)
+        tag_of = {} if not isinstance(tags, DictionaryAttr) else tags.data
+
+        def print_case(case: tuple[str, Attribute]) -> None:
+            label, kernel = case
+            printer.print_identifier_or_string_literal(label)
+            if label in tag_of:
+                printer.print_string(" ")
+                printer.print_attribute(tag_of[label])
+            printer.print_string(" = ")
+            printer.print_attribute(kernel)
+
+        state.print_whitespace(printer)
+        with printer.in_braces():
+            printer.print_list(cases.data.items(), print_case)
+
+
 @irdl_op_definition
 class SelectOp(IRDLOperation):
-    """Select and directly invoke one named kernel from a finite case map."""
+    """Select and directly invoke one named kernel from a finite case map.
+
+    A case's label may carry a ``#qstack.fixes`` tag naming the error that
+    case is for, as in ``{"none" = @keep, "0" #qstack.fixes<0, X> = @fix}``.
+    """
 
     name = "qstack.select"
 
     callee = prop_def(SymbolRefAttr)
     cases = prop_def(DictionaryAttr)
+    fixes = opt_prop_def(DictionaryAttr)
     bit_operands = var_operand_def(BitType)
     case_arguments = var_operand_def()
     results_ = var_result_def()
@@ -341,8 +442,10 @@ class SelectOp(IRDLOperation):
 
     assembly_format = (
         "$callee `(` $bit_operands `)` `[` $case_arguments `]` "
-        "$cases attr-dict `:` functional-type($case_arguments, $results_)"
+        "custom<SelectCases>($cases, $fixes) attr-dict `:` functional-type($case_arguments, $results_)"
     )
+
+    custom_directives = (SelectCases,)
 
     def __init__(
         self,
@@ -352,19 +455,32 @@ class SelectOp(IRDLOperation):
         cases: dict[str, SymbolRefAttr],
         case_arguments: Sequence[SSAValue],
         result_types: Sequence[object],
+        fixes: Mapping[str, FixesAttr] | None = None,
     ) -> None:
         if not cases:
             raise ValueError("qstack.select requires at least one case")
         if isinstance(callee, str):
             callee = SymbolRefAttr(callee)
+        properties: dict[str, Attribute] = {"callee": callee, "cases": DictionaryAttr(cases)}
+        if fixes:
+            properties["fixes"] = DictionaryAttr(dict(fixes))
         super().__init__(
             operands=[list(bit_operands), list(case_arguments)],
             result_types=[list(result_types)],
-            properties={
-                "callee": callee,
-                "cases": DictionaryAttr(cases),
-            },
+            properties=properties,
         )
+
+    def verify_(self) -> None:
+        if self.fixes is None:
+            return
+        for label, tag in self.fixes.data.items():
+            if label not in self.cases.data:
+                raise VerifyException(f"qstack.select tags {label!r}, which is not one of its cases")
+            if not isinstance(tag, FixesAttr):
+                raise VerifyException(f"qstack.select case {label!r} has a tag that is not {FixesAttr.name}")
+            qubit = tag.qubit.data
+            if qubit >= len(self.case_arguments) or not isinstance(self.case_arguments[qubit].type, QubitType):
+                raise VerifyException(f"qstack.select case {label!r} fixes argument {qubit}, which is not a qubit")
 
 
 QStack = Dialect(
@@ -380,5 +496,5 @@ QStack = Dialect(
         DecodeOp,
         SelectOp,
     ],
-    [QubitType, BitType, KernelSignatureAttr],
+    [QubitType, BitType, KernelSignatureAttr, FixesAttr],
 )

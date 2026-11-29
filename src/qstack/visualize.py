@@ -24,7 +24,6 @@ from qstack.dialect.core import (
     SelectOp,
 )
 
-
 _ValueKind = Literal["qubit", "bit", "host", "other"]
 
 
@@ -134,9 +133,7 @@ class DataflowDiagram:
         lines.append(f"{indent}end")
 
     @staticmethod
-    def _append_node(
-        lines: list[str], indent: str, node_id: str, label: str, shape: str
-    ) -> None:
+    def _append_node(lines: list[str], indent: str, node_id: str, label: str, shape: str) -> None:
         escaped = _escape(label)
         if shape == "source":
             lines.append(f'{indent}{node_id}(["{escaped}"])')
@@ -179,20 +176,12 @@ def dataflow(
     if isinstance(module, CompilationResult):
         module = module.module
     target = next(
-        (
-            op
-            for op in module.body.ops
-            if isinstance(op, KernelOp) and op.sym_name.data == kernel
-        ),
+        (op for op in module.body.ops if isinstance(op, KernelOp) and op.sym_name.data == kernel),
         None,
     )
     if target is None:
         raise ValueError(f"No qstack kernel named @{kernel}")
-    kernels = {
-        op.sym_name.data: op
-        for op in module.body.ops
-        if isinstance(op, KernelOp)
-    }
+    kernels = {op.sym_name.data: op for op in module.body.ops if isinstance(op, KernelOp)}
     host_reachable = _host_reachable_kernels(kernels)
     if inline_calls:
         return _flatten_dataflow(target, kernels, host_reachable)
@@ -215,16 +204,12 @@ def dataflow(
             )
         node_prefix = "" if kernel_op is target else f"{scope_id}_"
         diagram = _kernel_dataflow(kernel_op, host_reachable, node_prefix)
-        return replace(
-            diagram, call_definitions=tuple(definitions), scope_id=scope_id
-        )
+        return replace(diagram, call_definitions=tuple(definitions), scope_id=scope_id)
 
     return build(target, f"kernel_{_identifier(target.sym_name.data)}")
 
 
-def _flatten_dataflow(
-    root: KernelOp, kernels: dict[str, KernelOp], host_reachable: set[str]
-) -> DataflowDiagram:
+def _flatten_dataflow(root: KernelOp, kernels: dict[str, KernelOp], host_reachable: set[str]) -> DataflowDiagram:
     """Inline direct calls, retaining only recursive call boundaries."""
     nodes: list[tuple[str, str, str]] = []
     edges: list[_Edge] = []
@@ -288,13 +273,14 @@ def _flatten_dataflow(
                 if callee_name in kernels and callee_name not in active:
                     invocation_count += 1
                     callee_context = f"{context}_{_identifier(callee_name)}_{invocation_count}"
-                    callee_region = _InlineRegion(
-                        f"inline_{callee_context}", f"@{callee_name}", [], []
-                    )
+                    callee_region = _InlineRegion(f"inline_{callee_context}", f"@{callee_name}", [], [])
                     region.children.append(callee_region)
                     returned = emit_kernel(
-                        kernels[callee_name], [wires[value] for value in op.arguments],
-                        callee_context, active | {callee_name}, callee_region,
+                        kernels[callee_name],
+                        [wires[value] for value in op.arguments],
+                        callee_context,
+                        active | {callee_name},
+                        callee_region,
                     )
                     for result, wire in zip(op.results, returned, strict=True):
                         wires[result] = _Wire(wire.source, value_name(result), wire.kind)
@@ -313,23 +299,17 @@ def _flatten_dataflow(
 
         raise AssertionError(f"kernel @{kernel.sym_name.data} has no return")
 
-    emit_kernel(
-        root, [], "root", frozenset({root.sym_name.data}), root_region, is_root=True
-    )
+    emit_kernel(root, [], "root", frozenset({root.sym_name.data}), root_region, is_root=True)
     previous_host_node = "hostIn"
     add_node(root_region, previous_host_node, "host", "host-source")
     for host_node in host_nodes:
         edges.append(_Edge(previous_host_node, host_node, "host", "host"))
         previous_host_node = host_node
     edges.append(_Edge(previous_host_node, "return", "host", "host"))
-    return DataflowDiagram(
-        root.sym_name.data, tuple(nodes), tuple(edges), inline_region=root_region
-    )
+    return DataflowDiagram(root.sym_name.data, tuple(nodes), tuple(edges), inline_region=root_region)
 
 
-def _kernel_dataflow(
-    kernel: KernelOp, host_reachable: set[str], node_prefix: str = ""
-) -> DataflowDiagram:
+def _kernel_dataflow(kernel: KernelOp, host_reachable: set[str], node_prefix: str = "") -> DataflowDiagram:
     block = kernel.body.blocks[0]
     nodes: list[tuple[str, str, str]] = []
     edges: list[_Edge] = []
@@ -391,14 +371,15 @@ def _operation_label(op) -> str:
         reference = op.callee.root_reference.data
         label = f"{label} @{reference}"
     if op.name == "qstack.select":
+        tags = {} if op.fixes is None else op.fixes.data
         cases = ", ".join(
-            f"{case}: @{target.root_reference.data}"
+            f"{case}{f' {tags[case]}' if case in tags else ''}: @{target.root_reference.data}"
             for case, target in op.cases.data.items()
         )
         label = f"{label}<br/>{{{cases}}}"
     properties = []
     for name, attribute in op.properties.items():
-        if name in {"callee", "cases", "operand_segment_sizes"}:
+        if name in {"callee", "cases", "fixes", "operand_segment_sizes"}:
             continue
         value = _property_value(attribute)
         if value is not None:

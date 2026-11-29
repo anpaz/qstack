@@ -82,7 +82,12 @@ def _pattern_graph(pattern: Pattern) -> _Graph:
         values[ValueRef("arg", i)] = f"arg{i}", typ
     last_host: dict[str, str] = {}
     for i, op in enumerate(pattern.operations):
-        properties = [f"{name} = {value}" for name, value in op.properties if name != "operand_segment_sizes"]
+        is_select = op.name == "qstack.select"
+        properties = [
+            f"{name} = {value}"
+            for name, value in op.properties
+            if name != "operand_segment_sizes" and (not is_select or name == "callee")
+        ]
         graph.node(f"op{i}", "\n".join([op.name.removeprefix("qstack."), *properties]))
         for slot, typ in enumerate(op.result_types):
             values[ValueRef("result", i, slot)] = f"op{i}", typ

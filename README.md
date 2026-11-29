@@ -53,8 +53,8 @@ Passes declare an `Encoding`, which determines the qubit bundle width
 and defaults to the one-qubit identity encoding. With the optional
 [Pauliverse checker](verifiers/pauliverse/) installed, `verify` reports whether
 each supported rewrite implements its logical action. Inspect `report.rules`
-for individual verdicts, derived decoder and selector obligations, and
-correction cases that need error tags. See the [Rep3 notebook](examples/rep3_demo.ipynb)
+for individual verdicts, derived decoder obligations, and the verdict of
+each correction case. See the [Rep3 notebook](examples/rep3_demo.ipynb)
 for a working example.
 
 For circuit checks, install a verifier such as

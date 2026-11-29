@@ -96,6 +96,9 @@ def test_docket_names_selectors_and_called_kernels(tmp_path) -> None:
         label = f"{name} → {name}"
         assert f">{label}</text>" in html
         assert f"<h2>{label}</h2>" in html
+    assert ">select</text>" in html
+    assert ">callee = @repeat_until_one</text>" in html
+    assert "cases = " not in html
 
 
 def test_prepare_one_runs_1000_shots_all_one() -> None:

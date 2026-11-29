@@ -71,10 +71,7 @@ class Gate:
             op.name,
             wires,
             tuple(parameters),
-            tuple(
-                tuple((float(value.real), float(value.imag)) for value in row)
-                for row in matrix
-            ),
+            tuple(tuple((float(value.real), float(value.imag)) for value in row) for row in matrix),
             tuple((name, str(value)) for name, value in sorted(op.attributes.items())),
         )
 
@@ -90,10 +87,7 @@ class Gate:
             str(data["name"]),
             tuple(int(wire) for wire in data["wires"]),
             tuple((str(name), float(value)) for name, value in data["parameters"]),
-            tuple(
-                tuple((float(real), float(imag)) for real, imag in row)
-                for row in data["matrix"]
-            ),
+            tuple(tuple((float(real), float(imag)) for real, imag in row) for row in data["matrix"]),
             tuple((str(name), str(value)) for name, value in data.get("attributes", [])),
         )
 
@@ -163,16 +157,25 @@ class Rule:
     source: Pattern
     target: Pattern
     kind: Literal[
-        "identity", "identity_insertion", "gate", "inline", "allocation", "measurement",
-        "widening", "fixup", "unsupported",
+        "identity",
+        "identity_insertion",
+        "gate",
+        "inline",
+        "allocation",
+        "measurement",
+        "widening",
+        "fixup",
+        "unsupported",
     ]
     callee: str | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Rule:
         return cls(
-            str(data["id"]), Pattern.from_dict(data["source"]),
-            Pattern.from_dict(data["target"]), data["kind"],
+            str(data["id"]),
+            Pattern.from_dict(data["source"]),
+            Pattern.from_dict(data["target"]),
+            data["kind"],
             None if data.get("callee") is None else str(data["callee"]),
         )
 
@@ -194,12 +197,17 @@ class Measurement:
 
 @dataclass(frozen=True)
 class Correction:
+    """A gate-only case kernel and, if tagged, the ``(qubit, pauli)`` error it fixes."""
+
     kernel: str
     circuit: Circuit
+    fixes: tuple[int, str] | None = None
 
 
 @dataclass(frozen=True)
 class Selection:
+    """An introduced select; the core inlines each of its cases before any backend runs."""
+
     symbol: str
     outcomes: tuple[int, ...]
     wires: tuple[int, ...]
@@ -208,7 +216,11 @@ class Selection:
 
 @dataclass(frozen=True)
 class Instrument:
-    """A physical circuit with allocated wires and ordered measurements."""
+    """A physical circuit with allocated wires and ordered measurements.
+
+    A projected fixup may contain one :class:`Selection`; what a backend
+    receives contains only gates and measurements.
+    """
 
     width: int
     operations: tuple[Gate | Measurement | Selection, ...]
@@ -247,7 +259,9 @@ class Claim:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Claim:
         return cls(
-            str(data["id"]), str(data["kernel"]), str(data["rule"]),
+            str(data["id"]),
+            str(data["kernel"]),
+            str(data["rule"]),
             tuple(int(index) for index in data["source_ops"]),
             tuple(int(index) for index in data["target_ops"]),
             tuple(str(edge) for edge in data["inputs"]),
@@ -297,7 +311,14 @@ class Witness:
         source_hash = sha256(module_text(source_module).encode("utf-8")).hexdigest()
         target_hash = sha256(module_text(target_module).encode("utf-8")).hexdigest()
         return cls(
-            source_hash, target_hash, rules, claims, edges, kernels, encoding, introduced_kernels,
+            source_hash,
+            target_hash,
+            rules,
+            claims,
+            edges,
+            kernels,
+            encoding,
+            introduced_kernels,
         )
 
     def to_dict(self) -> dict[str, Any]:

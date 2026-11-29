@@ -41,13 +41,9 @@ def test_passes_and_verification_import_in_either_order(first) -> None:
 
 
 def _toy(program: str):
-    return lower(
-        parse(
-            f'''QSTACKQASM 0.1;
+    return lower(parse(f"""QSTACKQASM 0.1;
 include "qstack/toy.inc";
-qubit[1] q; bit[1] c; {program} measure q[0] -> c[0];'''
-        )
-    )
+qubit[1] q; bit[1] c; {program} measure q[0] -> c[0];"""))
 
 
 def _linear_values(module):
@@ -60,9 +56,7 @@ def _linear_values(module):
 
 
 def test_encoding_derives_target_types() -> None:
-    assert Rep3BitLowering.encoding.map_types(
-        (BitType(), QubitType(), BitType())
-    ) == (
+    assert Rep3BitLowering.encoding.map_types((BitType(), QubitType(), BitType())) == (
         BitType(),
         QubitType(),
         QubitType(),
@@ -82,22 +76,12 @@ def test_only_nonidentity_qubits_group_flat_values() -> None:
     context = LoweringContext((), {})
 
     identity = ToyToCliffordsLowering()
-    identity_target = Block(
-        arg_types=identity.encoding.map_types(
-            tuple(value.type for value in source.args)
-        )
-    )
-    identity_values = identity._group_values(
-        source.args, identity_target.args, context
-    )
+    identity_target = Block(arg_types=identity.encoding.map_types(tuple(value.type for value in source.args)))
+    identity_values = identity._group_values(source.args, identity_target.args, context)
     assert identity_values == tuple(identity_target.args)
 
     encoded = Rep3BitLowering()
-    encoded_target = Block(
-        arg_types=encoded.encoding.map_types(
-            tuple(value.type for value in source.args)
-        )
-    )
+    encoded_target = Block(arg_types=encoded.encoding.map_types(tuple(value.type for value in source.args)))
     encoded_values = encoded._group_values(source.args, encoded_target.args, context)
     assert encoded_values[0] is encoded_target.args[0]
     group = encoded_values[1]
@@ -117,11 +101,7 @@ def test_lowering_builds_independently_owned_ir() -> None:
     assert any(isinstance(op, MixOp) for op in source.walk())
     assert not any(isinstance(op, MixOp) for op in target.walk())
     assert all(tuple(value.uses) == uses_before[value] for value in source_values)
-    assert not any(
-        operand in source_values
-        for operation in target.walk()
-        for operand in operation.operands
-    )
+    assert not any(operand in source_values for operation in target.walk() for operand in operation.operands)
     assert not ({id(op) for op in source.walk()} & {id(op) for op in target.walk()})
 
 
@@ -164,13 +144,9 @@ def test_lowering_preserves_kernel_and_callback_metadata() -> None:
     source.body.block.add_op(declaration)
 
     target = Rep3BitLowering().run(source)
-    target_main = next(
-        op for op in target.body.ops if isinstance(op, KernelOp) and op.sym_name.data == "main"
-    )
+    target_main = next(op for op in target.body.ops if isinstance(op, KernelOp) and op.sym_name.data == "main")
     target_declaration = next(
-        op
-        for op in target.body.ops
-        if isinstance(op, DecoderOp) and op.sym_name.data == "existing.1:decode"
+        op for op in target.body.ops if isinstance(op, DecoderOp) and op.sym_name.data == "existing.1:decode"
     )
     assert target_main.attributes["marker"] == StringAttr("kernel")
     assert target_declaration.attributes["marker"] == StringAttr("callback")
@@ -184,9 +160,7 @@ def test_pass_instance_does_not_reuse_run_state() -> None:
     first_names = [op.sym_name.data for op in first.body.ops if isinstance(op, DecoderOp)]
     second_names = [op.sym_name.data for op in second.body.ops if isinstance(op, DecoderOp)]
     assert first_names == second_names == ["rep3_bit.2:decode"]
-    expected_history = ArrayAttr(
-        [StringAttr("qstack.toy-to-cliffords"), StringAttr("qstack.rep3-bit")]
-    )
+    expected_history = ArrayAttr([StringAttr("qstack.toy-to-cliffords"), StringAttr("qstack.rep3-bit")])
     assert first.attributes[PASS_HISTORY_ATTR] == expected_history
     assert second.attributes[PASS_HISTORY_ATTR] == expected_history
 
@@ -224,9 +198,7 @@ def test_lowering_precomputes_recursive_call_signatures() -> None:
 
 def test_lowering_preserves_mixed_signature_order_while_widening_qubits() -> None:
     worker_block = Block(arg_types=[BitType(), QubitType()])
-    worker_block.add_op(
-        ReturnOp(operands=[worker_block.args[1], worker_block.args[0]])
-    )
+    worker_block.add_op(ReturnOp(operands=[worker_block.args[1], worker_block.args[0]]))
     worker = KernelOp(
         "worker",
         input_types=[BitType(), QubitType()],
@@ -256,9 +228,7 @@ def test_lowering_preserves_mixed_signature_order_while_widening_qubits() -> Non
 
     target = Rep3BitLowering().run(ModuleOp([worker, main]))
     validate_module(target)
-    target_worker = next(
-        op for op in target.body.ops if isinstance(op, KernelOp) and op.sym_name.data == "worker"
-    )
+    target_worker = next(op for op in target.body.ops if isinstance(op, KernelOp) and op.sym_name.data == "worker")
     assert target_worker.input_types == (
         BitType(),
         QubitType(),
@@ -288,9 +258,7 @@ def test_body_records_encoded_qubits_and_scalar_bits_after_preparation() -> None
     target_main = next(op for op in target.body.ops if isinstance(op, KernelOp))
     allocation, gate, measure, returned = lowering.replacements
 
-    assert tuple(r.source_operations for r in lowering.replacements) == tuple(
-        (op,) for op in source_ops
-    )
+    assert tuple(r.source_operations for r in lowering.replacements) == tuple((op,) for op in source_ops)
     # @main borrows nothing; its qubit comes from a qstack.alloc, which the
     # encoding turns into three allocations prepared as encoded zero.
     assert lowering.entry == ()
@@ -318,12 +286,14 @@ def test_body_override_can_return_one_replacement_for_the_entire_body() -> None:
 
         def lower_body(self, operations, inputs, context):
             individual = super().lower_body(operations, inputs, context)
-            return [Replacement(
-                source_operations=tuple(operations),
-                target_operations=tuple(op for r in individual for op in r.target_operations),
-                inputs=inputs,
-                outputs=(),  # The return operation is inside this fragment.
-            )]
+            return [
+                Replacement(
+                    source_operations=tuple(operations),
+                    target_operations=tuple(op for r in individual for op in r.target_operations),
+                    inputs=inputs,
+                    outputs=(),  # The return operation is inside this fragment.
+                )
+            ]
 
     source = _toy("mix q[0];")
     target = WholeBodyPass().run(source)
@@ -333,12 +303,15 @@ def test_body_override_can_return_one_replacement_for_the_entire_body() -> None:
     assert not ({id(op) for op in source.walk()} & {id(op) for op in target.walk()})
 
 
-@pytest.mark.parametrize("change", [
-    lambda rs: rs[1:],
-    lambda rs: [rs[0], *rs],
-    lambda rs: list(reversed(rs)),
-    lambda rs: [replace(rs[0], source_operations=(rs[0].source_operations[0].clone(),)), *rs[1:]],
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda rs: rs[1:],
+        lambda rs: [rs[0], *rs],
+        lambda rs: list(reversed(rs)),
+        lambda rs: [replace(rs[0], source_operations=(rs[0].source_operations[0].clone(),)), *rs[1:]],
+    ],
+)
 def test_body_rejects_missing_duplicated_reordered_or_substituted_source(change) -> None:
     class BadCoverage(LoweringPass):
         pass_id = "test.bad-coverage"
@@ -351,15 +324,24 @@ def test_body_rejects_missing_duplicated_reordered_or_substituted_source(change)
         BadCoverage().run(source)
 
 
-@pytest.mark.parametrize(("change", "message"), [
-    (lambda r: replace(r, inputs=()), "inputs do not match"),
-    (lambda r: replace(r, outputs=()), "outputs do not match"),
-    (lambda r: replace(r, inputs=((r.inputs[0][0], r.outputs[0][1]),)), "preceding boundary"),
-    (lambda r: replace(r, outputs=((r.outputs[0][0], r.source_operations[0].results[0]),)), "output is not defined"),
-    (lambda r: replace(r, outputs=((r.outputs[0][0], QubitGroup((r.outputs[0][1],))),)), "must be a scalar"),
-    (lambda r: replace(r, target_operations=(*r.target_operations, *r.target_operations)), "duplicate target operation"),
-    (lambda r: replace(r, target_operations=r.source_operations), "already attached"),
-])
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda r: replace(r, inputs=()), "inputs do not match"),
+        (lambda r: replace(r, outputs=()), "outputs do not match"),
+        (lambda r: replace(r, inputs=((r.inputs[0][0], r.outputs[0][1]),)), "preceding boundary"),
+        (
+            lambda r: replace(r, outputs=((r.outputs[0][0], r.source_operations[0].results[0]),)),
+            "output is not defined",
+        ),
+        (lambda r: replace(r, outputs=((r.outputs[0][0], QubitGroup((r.outputs[0][1],))),)), "must be a scalar"),
+        (
+            lambda r: replace(r, target_operations=(*r.target_operations, *r.target_operations)),
+            "duplicate target operation",
+        ),
+        (lambda r: replace(r, target_operations=r.source_operations), "already attached"),
+    ],
+)
 def test_body_rejects_malformed_replacement_boundaries(change, message) -> None:
     class BadBoundary(LoweringPass):
         pass_id = "test.bad-boundary"

@@ -21,16 +21,14 @@ from xdsl.ir import Operation
 from qstack.dialect import QubitType
 from qstack.dialect.cliffords import CxOp, CzOp, HOp, SOp, XOp, ZOp
 from qstack.dialect.core import DecodeOp, DecoderOp, MeasureOp
-from qstack.dialect.qec import SyndromeExtractionOp
 from qstack.encoding import Encoding
 from qstack.passes.base import (
     LoweringContext,
-    LoweringPass,
     PassError,
     require_qubit_group,
 )
 from qstack.passes.contracts import QubitGroup
-from qstack.passes.syndrome_extraction import StabilizerChecks
+from qstack.passes.stabilizer_code import StabilizerCodePass
 from qstack.runtime.registry import CallbackRegistry
 
 _FAMILY = "rep3_bit"
@@ -56,7 +54,7 @@ def _register_callbacks(registry: CallbackRegistry) -> None:
         registry.decoder(_IMPLEMENTATION)(_majority_vote)
 
 
-class Rep3BitLowering(LoweringPass):
+class Rep3BitLowering(StabilizerCodePass):
     """Represent each source qubit in the three-qubit computational-basis code.
 
     The declared encoding widens kernel signatures and allocations.  Fresh
@@ -70,7 +68,7 @@ class Rep3BitLowering(LoweringPass):
     pass_id = "qstack.rep3-bit"
     preserve_unhandled_operations = False
     encoding = Encoding(3, ("+ZZI", "+IZZ"), "+XXX", "+ZII")
-    _checks = StabilizerChecks(_FAMILY, ((0, 1), (1, 2)), phase_rounds=(False,))
+    family = _FAMILY
 
     def error(self, context: LoweringContext, message: str) -> PassError:
         return Rep3BitLoweringError(str(super().error(context, message)))
@@ -78,7 +76,6 @@ class Rep3BitLowering(LoweringPass):
     def prepare_run(self, module: ModuleOp) -> LoweringContext:
         """Updates the context with the decoder callback declaration"""
         context = super().prepare_run(module)
-        self._checks.prepare(module, context, self.encoding.physical_qubits)
         decoder = f"{_FAMILY}.{context.pass_index}:decode"
         context.compiler_callbacks["decoder"] = DecoderOp(decoder, self.encoding.physical_qubits)
         return context
@@ -92,12 +89,7 @@ class Rep3BitLowering(LoweringPass):
             SOp: self._lower_one_qubit,
             CxOp: self._lower_two_qubit,
             CzOp: self._lower_two_qubit,
-            SyndromeExtractionOp: self._lower_syndrome,
         }
-
-    def _lower_syndrome(self, source, operands, context):
-        group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
-        return self._checks.lower(source, group, context)
 
     def _clone_gate(self, source: Operation, operands, result_count: int):
         """Rebuild ``source`` for one position while preserving its metadata."""
@@ -113,9 +105,7 @@ class Rep3BitLowering(LoweringPass):
         """Apply a one-qubit source gate independently at all three positions."""
         operations = []
         outputs = []
-        group = require_qubit_group(
-            operands[0], pass_=self, context=context, description=source.name
-        )
+        group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
         for qubit in group.qubits:
             target = self._clone_gate(source, [qubit], 1)
             operations.append(target)
@@ -127,15 +117,9 @@ class Rep3BitLowering(LoweringPass):
         operations = []
         first = []
         second = []
-        control_group = require_qubit_group(
-            operands[0], pass_=self, context=context, description="control"
-        )
-        target_group = require_qubit_group(
-            operands[1], pass_=self, context=context, description="target"
-        )
-        for control, target_value in zip(
-            control_group.qubits, target_group.qubits, strict=True
-        ):
+        control_group = require_qubit_group(operands[0], pass_=self, context=context, description="control")
+        target_group = require_qubit_group(operands[1], pass_=self, context=context, description="target")
+        for control, target_value in zip(control_group.qubits, target_group.qubits, strict=True):
             target = self._clone_gate(source, [control, target_value], 2)
             operations.append(target)
             first.append(target.results[0])
@@ -171,5 +155,5 @@ def lower_rep3_bit(result: ModuleOp | CompilationResult, registry: CallbackRegis
     lowering = Rep3BitLowering()
     output = lowering.run(result)
     _register_callbacks(registry)
-    lowering._checks.register_callbacks(registry, lowering.encoding.physical_qubits)
+    lowering.checks.register_callbacks(registry)
     return output

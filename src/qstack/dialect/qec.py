@@ -17,9 +17,10 @@ class SyndromeExtractionOp(IRDLOperation):
     """One round of syndrome extraction and correction on a logical qubit.
 
     In the ideal logical semantics the operation is the one-qubit identity.
-    A code lowering implements it by measuring the code's stabilizers and
-    applying the correction the syndrome selects.  The syndrome bits stay
-    inside that implementation.
+    A round measures every check of the code once and applies the correction
+    the syndrome selects.  A code lowering may split the round by kind of
+    check: the CSS lowerings measure the Z checks and correct, then the X
+    checks and correct.  The syndrome bits stay inside that implementation.
     """
 
     name = "qec.syndrome_extraction"

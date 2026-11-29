@@ -13,7 +13,7 @@ Section 2 gives the semantic model, Section 3 the pass contract, Section 4 the c
 - **P1. One semantic obligation.** Optimizations, QEC encodings, and dialect lowerings are all the same thing: preservation of the kernel's behavior modulo a representation relation.
 - **P2. The pass is untrusted but cooperative.** A pass reports what it did, and everything it reports is checked before it is used. A false witness is refuted; one the verifier cannot check yields UNSUPPORTED. A witness affects what can be verified, never what counts as correct.
 - **P3. Existing callbacks are interfaces.** A pass preserves every callback invocation in the source module, including its callback source and its order and multiplicity on that source's host wire, and never reasons about a callback's host implementation.
-- **P4. New callback behavior is an obligation.** When a pass introduces a decoder or selector, the verifier derives the classical behavior it must have and reports it for a classical verifier to check.
+- **P4. New callback behavior is an obligation or checked away.** When a pass introduces a decoder, the verifier derives the classical behavior it must have and reports it for a classical verifier to check. An introduced selector needs no obligation, because every case it can return is checked (Section 3.2).
 - **P5. Graphs are matched; rules are checked.** Every claim applies a rule at one place in a kernel. qstack's linear dataflow lets it check that a kernel's claims form a graph that expands into both the source and the target kernel; the encoding relates the source and target wires at each claim's boundary. Separately, rule verifiers check that each rule holds; they need only its two small patterns, not a whole kernel with opaque callbacks. These local results compose to `@main`. A missing claim is REFUTED; a complete set of claims whose rules cannot be checked is UNSUPPORTED.
 - **P6. Failures are attributable.** A refutation names the rule, claim, kernel, outcome, or callback interface that failed.
 
@@ -21,7 +21,7 @@ Section 2 gives the semantic model, Section 3 the pass contract, Section 4 the c
 
 This document verifies noiseless semantics only. It claims no fault tolerance, noise resilience, threshold, or correct behavior under a noisy syndrome-extraction circuit.
 
-An error tag on an introduced select case has a deliberately limited meaning: the case claims to correct a named error at a stated point. The tag is specified here and in `DESIGN.md` but not yet implemented; today `qstack.select` carries no such attribute. A later noisy design may add error distributions, reachability under faults, and fault-tolerance claims; none are part of the present correctness statement.
+An error tag on a case of an introduced select has a deliberately limited meaning: the case claims to undo one named Pauli error on one of the select's qubit arguments, occurring immediately before the select. The tag sits on the case's label, as in `"0" #qstack.fixes<0, X> = @fix` ([`DESIGN.md`](DESIGN.md) Section 4.3). Noiseless checking cannot show that a pass corrects errors: it checks what each case does, not which case the selector returns, so a selector that always returns the identity case verifies. A later noisy design may add error distributions, reachability under faults, and fault-tolerance claims; none are part of the present correctness statement.
 
 ## 2. Semantic model
 
@@ -257,7 +257,7 @@ A pass emits, alongside its target module, a witness containing:
 2. the **rules** its claims name (Section 3.2); and
 3. the **claims** of each kernel: each claim names one rule and binds the rule's inputs and outputs to the edges that enter and leave the place where it was applied.
 
-Error tags are not part of the witness: they are annotations on the cases of an introduced `select` in the target module (Section 3.3).
+Error tags are not recorded separately: each sits on a case label of an introduced `select` in the target module, so it is part of the target pattern of the claim that introduces the select (Section 3.2).
 
 The witness is bookkeeping a rewrite driver records as it applies each rule, so pass authors do not write witnesses by hand. This sets the scope deliberately: qstack verifies passes built on its own pass framework, cooperative but untrusted, and does not try to reconstruct what an uninstrumented third-party pass did from the source and target modules alone.
 
@@ -279,9 +279,9 @@ The rule kinds below are a closed but extensible vocabulary: a new kind, classic
 
 **Identity.** Both patterns are the same single operation. An identity rule holds trivially and is checked syntactically. It claims every operation the pass leaves untouched, including every pre-existing `decode` and `select`. Under a non-identity encoding, only operations without qubit ports, such as `decode`, keep identity rules.
 
-**Identity insertion.** The source pattern contains no operations and forwards its ordered qubit inputs directly to its outputs. The target pattern contains a unitary fragment on the corresponding wires. The claim binds the source ports to a cut through live qubit edges. Source expansion joins those edges and target expansion inserts the fragment there. The gate equivalence check uses the identity for the source unitary. For example, the logical QEC schedule inserts `qec.syndrome_extraction`, whose matrix is the identity.
+**Identity insertion.** The source pattern contains no operations and forwards its ordered qubit inputs directly to its outputs. The target pattern contains a unitary fragment on the corresponding wires. The claim binds the source ports to a cut through live qubit edges. Source expansion joins those edges and target expansion inserts the fragment there. The gate equivalence check uses the identity for the source unitary. For example, the logical QEC schedule inserts `qec.syndrome_extraction`, whose matrix is the identity. An insertion whose target measures and selects is a fixup rule with an empty source pattern, checked against the identity (below).
 
-**Widening.** Under a non-identity encoding, an operation the pass leaves alone still changes if it has qubit ports, because those ports widen into bundles. A widening rule's target pattern is its source pattern with every qubit port widened into a bundle. It claims a `call`, `select`, or `return` with qubit ports, and is checked syntactically. A widened `call` keeps its callee, and a widened `select` keeps its callback source, symbol, arity, bit operand order, and case map; what the callee or each case kernel does is verified by its own kernel pair (Section 4.4).
+**Widening.** Under a non-identity encoding, an operation the pass leaves alone still changes if it has qubit ports, because those ports widen into bundles. A widening rule's target pattern is its source pattern with every qubit port widened into a bundle. It claims a `call`, `select`, or `return` with qubit ports, and is checked syntactically. A widened `call` keeps its callee, and a widened `select` keeps its callback source, symbol, arity, bit operand order, and case map; what the callee or each case kernel does is verified by its own kernel pair (Section 4.4). A widened `select` drops its error tags, because each case argument a tag names has become a bundle.
 
 **Inline.** The source pattern is a single call; the target pattern is the callee's body as it is in the source module, even if the pass also rewrites the callee itself. The callee's parameters become the pattern's inputs, the operands of its `return` become the pattern's outputs, and its fresh qubits become fresh qubits of the caller. Each inlined callee therefore has its own rule, checked by graph matching. Inlining is exact substitution, so any callee qualifies, including one that measures or invokes callbacks: the copied callback uses execute exactly when the call would have, keeping every host wire intact. A pass that wants to rewrite across a call boundary inlines first and rewrites the copy in a second pass; the module between the two passes is an ordinary valid program. Because the copy is verbatim, inlining under a non-identity encoding cannot typecheck (a source-representation copy cannot wire into target-representation surroundings), so inlining happens before the encoding pass or after it. A callee left unreachable may be dropped. Outlining, the inverse, has no rule kind (Section 3.4).
 
@@ -304,9 +304,28 @@ target:  measure the bundle → fresh decode ───────────�
 
 The rule holds if that bit is always the one the source measurement would have produced. The raw target bits remain inside the target pattern. The fresh `qstack.decoder` callback remains opaque; the verifier derives and reports the finite behavior it must have for classical discharge under Section 4.3. This is the only rule whose target pattern hands out a newly created bit, which keeps `R_bit` equal at every kernel and host boundary.
 
-**Fixup.** Some rewrites implement a gate with measurements followed by conditional operations. A fixup rule's source pattern contains only gates. Its target pattern may allocate qubits, apply gates, measure, and pass the outcomes to one or more `select` operations with fresh selectors. Their cases are gate-only kernels the pass adds to the target module. The measured bits stay inside the target pattern. Code lowerings use this rule to implement `qec.syndrome_extraction` through the code: each round measures the stabilizers, and a fresh selector picks a correction from the syndrome. There `g = I`. Every stabilizer has eigenvalue +1 on a codeword, so only the all-zero syndrome has `G_m E^⊗k ≠ 0`. That outcome leaves the encoded state unchanged, and the selector must return the identity case for it. The correction cases are unreachable in the noiseless semantics; they are treated below.
+**Fixup.** Some rewrites implement an operation with measurements followed by conditional operations. A fixup rule's source pattern contains only gates, possibly none. Its target pattern may allocate qubits, apply gates, measure, and pass the outcomes to exactly one `select` with a fresh selector; a rewrite that needs several selects makes one claim for each. The cases are gate-only kernels the pass adds to the target module. The measured bits stay inside the target pattern.
 
-T-injection is a fixup rule. Its source pattern is a single `t`; its target pattern prepares an ancilla in `T|+⟩`, entangles it with the qubit, measures the ancilla, and lets a fresh selector choose the correction:
+The selector is opaque: the verifier does not know which case it returns. Every case must therefore implement the source pattern on its own, under the condition it is meant for. Replacing the `select` with the body of case `c` gives a select-free circuit `G^c`, and `G^c_m` is that circuit with its measured qubits projected onto outcome `m`. An untagged case is meant for every outcome, so the rule requires, for every `m`:
+
+```
+G^c_m E^⊗k = c_m E^⊗k g
+```
+
+for some scalar `c_m`, where `|c_m|²` is the probability of `m`. An outcome with `G^c_m = 0` cannot occur and imposes nothing. A case tagged with the error `F` is meant for the outcomes that follow `F`, so the same equation is checked on the circuit with `F` applied to the tagged wire immediately before the case's body. The rule holds when every case holds, and the verdict reports each case.
+
+Code lowerings use this rule to implement `qec.syndrome_extraction` through the code, with `g = I`. Each round measures one kind of stabilizer check and selects a correction from the syndrome: an untagged identity case, and for each qubit a case tagged with the error it fixes. For the bit-flip repetition code:
+
+```text
+%s0, %s1, %d0, %d1, %d2 = call @bit_syndrome(%q0, %q1, %q2)
+%r0, %r1, %r2 = select @rep3_bit.2:bit_syndrome(%s0, %s1) [%d0, %d1, %d2]
+    {none = @identity, "0" #qstack.fixes<0, X> = @x_0,
+     "1" #qstack.fixes<1, X> = @x_1, "2" #qstack.fixes<2, X> = @x_2}
+```
+
+Every stabilizer has eigenvalue +1 on a codeword, so every noiseless branch has the all-zero syndrome. The identity case leaves the encoded state unchanged, and each correction case undoes the X error applied before it. A code with both kinds of check, such as Steane's, claims the extraction with a gate rule whose target is empty, since the extraction's matrix is the identity. It then inserts each round after it as a fixup with an empty source pattern, so each claim has one `select`.
+
+T-injection is the case that needs a further condition. Its source pattern is a single `t`; its target pattern prepares an ancilla in `T|+⟩`, entangles it with the qubit, measures the ancilla, and lets a fresh selector choose the correction:
 
 ```text
 source:  %r = t(%q)
@@ -319,15 +338,7 @@ target:  %0 = alloc
          %r = select @tfix(%m) [%c] {"0" = @id, "1" = @s}
 ```
 
-A fixup rule pairs each possible outcome `m` of its measurements with one case. Fixing the outcome to `m` and replacing the `select` with the body of the case paired with `m` gives a circuit `G_m`, with the measured qubits projected onto `m`. The rule holds if, for every `m`:
-
-```
-G_m E^⊗k = c_m E^⊗k g
-```
-
-for some scalar `c_m`, where `|c_m|²` is the probability of `m`. Every outcome then leaves `g` applied through `E`, and an outcome with `G_m = 0` cannot occur and imposes nothing. For T-injection, outcome `0` leaves `T` applied and outcome `1` leaves `T†`, which `@s` corrects to `T`. The rule also requires the selector to return, for each outcome, the label of the case paired with it; the verifier derives that outcome-to-case map and reports it as the selector's classical obligation (Section 4.3). For T-injection, `@tfix` must map `0` to `"0"` and `1` to `"1"`.
-
-A case that cannot be reached in the noiseless semantics, such as a QEC correction case, imposes nothing under this check. It carries an **error tag**, an annotation on the case that names the error the case claims to correct, and is checked by its correction identity (Section 4.3). Error tags are specified but not yet implemented.
+Outcome `0` leaves `T` applied and outcome `1` leaves `T†`, which `@s` corrects to `T`. Neither case implements `T` on every outcome, so each needs a tag naming the outcome it is meant for. Outcome tags are not yet designed (Section 5).
 
 **Gates, calls, and callbacks.** Identity, widening, and inline rules account for calls already in the source. A fixup target may call a helper introduced by the pass. qstack expands the helper from the target IR before the semantic check and binds its input and output wires at the call site. C1 keeps existing callbacks out of other rules.
 
@@ -347,7 +358,7 @@ Conditions on the witness; Section 4 rejects one that violates them.
 
 - **C1. Existing callbacks are untouchable.** Every pre-existing `decode` and `select` node is claimed by an identity or widening rule, or copied by an inline rule, and appears in no other rule. Its declaration symbol, and therefore its callback source, is preserved. Case kernel bodies may be transformed, but the callback-visible case map does not change, and the callback is not reverified.
 - **C2. A new decode appears only in a measurement rule.** Its output stands for the source measurement's bit. A decode is never introduced to pre-process bits for an introduced selector: a selector is an arbitrary function of its bits, so that computation belongs inside it, keeping each introduced callback's obligation standalone. The declaration and every new use are fresh relative to the source module.
-- **C3. A new select appears only in a fixup rule's target pattern.** Its selector declaration and use are fresh. A case reachable in the noiseless semantics is justified by the rule's per-outcome check; an unreachable case, as a QEC correction case is, carries an error tag annotation naming the error it claims to correct (a tag for an error at another point must state that point) and is checked by its correction identity. Once introduced, the selector and its cases are fixed: later passes preserve them under C1 like any other callback.
+- **C3. A new select appears only in a fixup rule's target pattern, one per claim.** Its selector declaration and use are fresh. Every case is checked under the condition it is meant for: an untagged case on every noiseless branch, and a tagged case after the error its tag names (Section 3.2). Once introduced, the selector and its cases are fixed: later passes preserve them under C1 like any other callback.
 - **C4. Introduced bits are internal.** Bits created for a new decoder or selector must not reach a pre-existing callback or a `@main` result without an explicit relation restoring the source observable. A transformation may not add a new opaque classical interface.
 - **C5. Introduced callback sources are fresh.** Every introduced callback declaration has a qualified symbol whose nonempty source prefix is absent from the source module. Callbacks introduced together may share a fresh source only when their stateful behavior is covered by one joint classical obligation; otherwise their sources are distinct. Runtime state is partitioned by callback source, so a new source cannot perturb the state carried by an existing host wire.
 
@@ -366,10 +377,10 @@ Each rule is checked once, on its own, however many claims name it. Rules are on
 - **Identity and widening rules** are checked syntactically: the target pattern must be the source pattern itself or, for a widening rule, the source pattern with every qubit port widened into a bundle.
 - **Inline rules** are checked by graph matching: the target pattern must be the same graph as the callee in the source module.
 - **Gate rules** are checked against `G E^⊗k = E^⊗k g`, using gate matrices supplied by the dialect definitions.
-- **Identity insertion rules** use the gate check with `g = I`. The structural check also confirms that the empty source forwards its ports in order.
+- **Identity insertion rules** use the gate check with `g = I`. The structural check also confirms that the empty source forwards its ports in order. An insertion whose target measures and selects is checked as a fixup rule with `g = I`.
 - **Allocation rules** are checked by confirming that the preparation circuit takes `|0…0⟩` to `E|0⟩`.
 - **Measurement rules** are checked by deriving the decoder's requirement from `E` and reporting it as a classical obligation (Section 4.3).
-- **Fixup rules** are checked one outcome at a time against `G_m E^⊗k = c_m E^⊗k g`. The same check derives the outcome-to-case map required of the fresh selector. Tagged unreachable correction cases are checked separately under Section 4.3.
+- **Fixup rules** are checked one case at a time. qstack replaces the `select` with each case's body, after the case's error if it is tagged, and gives each select-free circuit to the backends, which check `G^c_m E^⊗k = c_m E^⊗k g` on every noiseless outcome. A backend never sees a `select`. The rule holds only if every case holds.
 
 Identity, widening, and inline checks are built in. For the circuit checks, the verifier tries the available backends in turn: dense matrices for small rules, stabilizer methods for Clifford rules, and external equivalence checkers for larger ones. A backend either verifies, refutes, or declines. The first definitive answer wins: a verification from any sound backend suffices, a refutation is final and refutes the pass no matter how many claims name the rule, and if every backend declines, the result is UNSUPPORTED, naming the rule. Some backends need the encoding in a specific form, such as one given by its stabilizer generators; that side data and the integration API are deferred (Section 5).
 
@@ -390,13 +401,7 @@ An introduced callback's required behavior is derived from the quantum relation,
 
 For a decoder introduced by a measurement rule, the verifier does not execute or inspect the implementation. It derives and reports a finite obligation: the callback source, qualified declaration symbol, and shared implementation key; the input layout; the reachable input tuples in the noiseless relation; the required output for each; and any explicitly unconstrained tuples. A classical verifier checks the registered decoder against it; until then, the quantum result is verified modulo the reported obligation.
 
-For a selector introduced by a fixup rule, the verifier derives the outcome-to-case behavior required on every reachable outcome (Section 4.1) and checks each tagged unreachable case at its declared point. For an error `F` occurring after a replaced operation `U`, the correction case kernel `C_F` must satisfy:
-
-```
-C_F F U = U
-```
-
-Equivalently, `C_F F = I` on the image of the code space where `F` occurs; a tag naming an error at another point uses the correspondingly conjugated relation. From the measurement structure and the tags, the verifier then reports the finite syndrome-to-case behavior required of the selector, together with its callback source, qualified declaration symbol, and shared implementation key, for a classical verifier to check against the registered implementation.
+A selector introduced by a fixup rule gets no obligation. The fixup check holds whichever case the selector returns (Section 3.2), so its implementation cannot break the quantum result. Whether it returns the case meant for the error that occurred is a separate question that noiseless checking does not reach (Section 5).
 
 When several callbacks share a fresh source such as `rep3.1`, their per-callback requirements form one joint classical obligation. That obligation follows their ordered invocations on the source's host wire and accounts for any state they share. Giving each callback a distinct source avoids this joint reasoning.
 
@@ -417,7 +422,7 @@ These rely on linearity and the host wires: together they leave no unaccounted w
 Quantum verification produces one of:
 
 - **VERIFIED**: all quantum obligations discharged, no classical obligations generated;
-- **VERIFIED MODULO CLASSICAL OBLIGATIONS**, with the finite decoder and/or selector contracts still to be checked;
+- **VERIFIED MODULO CLASSICAL OBLIGATIONS**, with the finite decoder contracts still to be checked;
 - **REFUTED**, naming the failing rule, claim, kernel, outcome, relation, or callback interface; or
 - **UNSUPPORTED**, when a rule exceeds every backend or the transformation lies outside what the witness can express.
 
@@ -431,11 +436,15 @@ This document does not yet choose:
 - the witness serialization: rule format, claim encoding, claim arguments;
 - additional rule kinds beyond those of Section 3.2, including classical rules over the decode and select structure;
 - the classical obligation data structure and pass-manager integration;
-- an API through which a pass declares its encoding isometry or error tags;
+- an API through which a pass declares its encoding isometry;
 - channel-valued rules: rules whose source pattern contains a measurement, or whose patterns denote an instrument rather than a single unitary, checked as channel equivalence; today every gate or fixup rule's source pattern is unitary, and a source measurement whose bit must survive is claimed by an identity or measurement rule;
 - kernel summaries: a call to a transitively unitary, non-recursive kernel summarized by its unitary, letting the call appear in a gate rule's source pattern without inlining first;
 - the frame-enriched qubit relation for encoding passes that track Pauli frames instead of materializing corrections;
 - relational obligations for trace-changing rewrites, all of one shape: a subgraph of pre-existing callbacks is replaced by fresh ones, with the obligation that the two are equal as functions of the removed symbols and a statelessness requirement on each removed callback. Correction-select removal is the instance with quantum content (yielding `decoder(s, m) = m ⊕ flip(fix(s))` by conjugating each case's Pauli through the intervening Cliffords); fusing stacked decode chains and select towers is purely classical. Section 2.3 forbids all such trace changes today; or
+- claims about introduced selectors: that a tagged case is returned when its error occurs, which follows from the check supports for a single Pauli error, and that the syndromes tell the tagged errors apart;
+- outcome tags, which a fixup such as T-injection needs because each of its cases is correct on only some outcomes (Section 3.2);
+- a smaller decoder obligation: the table of every reachable outcome grows exponentially with the code (Steane's already has 16 rows), while a CSS code's decoder could be specified by, for example, the parity of the measured bits on the support of logical Z;
+- error tags under a later encoding, which drops them (Section 3.2, widening); or
 - noisy and fault-tolerance verification.
 
 Those are implementation-planning work after this document and `DESIGN.md` have been reviewed together.

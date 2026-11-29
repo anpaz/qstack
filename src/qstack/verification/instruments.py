@@ -8,11 +8,19 @@ from xdsl.context import Context
 from xdsl.dialects.builtin import DictionaryAttr, ModuleOp, SymbolRefAttr
 from xdsl.parser import Parser
 
-from qstack.dialect.core import DecoderOp, SelectorOp
+from qstack.dialect.core import DecoderOp, FixesAttr, QStack, SelectorOp
 from qstack.encoding import Encoding
 from qstack.verification.model import (
-    Correction, DecoderUse, Gate, Instrument, InstrumentRule, Measurement, Pattern,
-    Rule, Selection, ValueRef,
+    Correction,
+    DecoderUse,
+    Gate,
+    Instrument,
+    InstrumentRule,
+    Measurement,
+    Pattern,
+    Rule,
+    Selection,
+    ValueRef,
 )
 from qstack.verification.patterns import QUBIT, extract_pattern, pattern_circuit
 from qstack.verification.witness_check import _callback_sources, _declarations, _kernels
@@ -36,6 +44,22 @@ def _single_operation(pattern: Pattern, name: str, inputs: tuple[str, ...], resu
     )
 
 
+def _case_tags(text: str | None, cases: DictionaryAttr, width: int) -> dict[str, tuple[int, str]]:
+    """Return the ``(qubit, pauli)`` error each tagged case of a select is for."""
+    if text is None:
+        return {}
+    context = Context()
+    context.load_dialect(QStack)
+    tags = Parser(context, text).parse_attribute()
+    assert isinstance(tags, DictionaryAttr)
+    result = {}
+    for label, tag in tags.data.items():
+        if label not in cases.data or not isinstance(tag, FixesAttr) or tag.qubit.data >= width:
+            raise ValueError(f"select case {label!r} has an invalid {FixesAttr.name} tag")
+        result[label] = (tag.qubit.data, tag.pauli.data)
+    return result
+
+
 class _Projector:
     def __init__(self, source: ModuleOp, target: ModuleOp, width: int, kind: str):
         self.kind = kind
@@ -49,9 +73,7 @@ class _Projector:
         self.introduced = self.kernels.keys() - _kernels(source).keys()
         previous = _declarations(source)
         self.callbacks = {
-            str(SymbolRefAttr(name)): op
-            for name, op in _declarations(target).items()
-            if name not in previous
+            str(SymbolRefAttr(name)): op for name, op in _declarations(target).items() if name not in previous
         }
         self.hosts = _callback_sources(target)
 
@@ -60,7 +82,9 @@ class _Projector:
             raise UnsupportedInstrument(f"@{name} is not an introduced helper")
         kernel = self.kernels[name]
         block = kernel.body.block
-        return extract_pattern(kernel, tuple(range(len(block.ops) - 1)), block.args, block.last_op.operands, self.hosts)
+        return extract_pattern(
+            kernel, tuple(range(len(block.ops) - 1)), block.args, block.last_op.operands, self.hosts
+        )
 
     def emit(self, pattern: Pattern, arguments: tuple[int, ...]) -> tuple[int, ...]:
         values = {ValueRef("arg", i): item for i, item in enumerate(arguments)}
@@ -100,9 +124,10 @@ class _Projector:
                 callback = self.callbacks.get(properties["callee"])
                 if not isinstance(callback, SelectorOp):
                     raise ValueError("fixup requires a fresh selector")
-                outcomes, wires = operands[:callback.input_count], operands[callback.input_count:]
+                outcomes, wires = operands[: callback.input_count], operands[callback.input_count :]
                 case_map = Parser(Context(), properties["cases"]).parse_attribute()
                 assert isinstance(case_map, DictionaryAttr)
+                tags = _case_tags(properties.get("fixes"), case_map, len(wires))
                 cases = {}
                 for label, reference in case_map.data.items():
                     assert isinstance(reference, SymbolRefAttr)
@@ -114,7 +139,7 @@ class _Projector:
                         raise UnsupportedInstrument(f"correction @{name} is not gate-only: {exc}") from exc
                     if circuit.width != len(wires):
                         raise ValueError(f"correction @{name} has the wrong wire count")
-                    cases[label] = Correction(name, circuit)
+                    cases[label] = Correction(name, circuit, tags.get(label))
                 self.operations.append(Selection(callback.sym_name.data, outcomes, wires, cases))
                 results = wires
             else:
@@ -142,9 +167,10 @@ def project_instrument(rule: Rule, source: ModuleOp, target: ModuleOp, encoding:
             raise ValueError("measurement must replace one logical measurement under an encoding")
         inputs, output_count = width, 1
     else:
+        # A gate-only source; an empty one is a claim against the identity.
         logical = pattern_circuit(rule.source)
-        if not rule.source.operations:
-            raise ValueError("fixup requires a gate-only source")
+        if not logical.width:
+            raise ValueError("fixup requires at least one logical qubit")
         inputs = output_count = width * logical.width
 
     if rule.callee is not None or rule.target.inputs != (QUBIT,) * inputs:
@@ -169,5 +195,50 @@ def project_instrument(rule: Rule, source: ModuleOp, target: ModuleOp, encoding:
         raise ValueError("fixup requires a selector")
     instrument = Instrument(projector.width, tuple(projector.operations), outputs)
     return InstrumentRule(
-        rule.id, rule.kind, instrument, encoding, logical, projector.decoder, tuple(projector.helpers),
+        rule.id,
+        rule.kind,
+        instrument,
+        encoding,
+        logical,
+        projector.decoder,
+        tuple(projector.helpers),
     )
+
+
+_PAULI_MATRICES = {
+    "X": (((0.0, 0.0), (1.0, 0.0)), ((1.0, 0.0), (0.0, 0.0))),
+    "Y": (((0.0, 0.0), (0.0, -1.0)), ((0.0, 1.0), (0.0, 0.0))),
+    "Z": (((1.0, 0.0), (0.0, 0.0)), ((0.0, 0.0), (-1.0, 0.0))),
+}
+
+
+def _error(pauli: str, wire: int) -> Gate:
+    """Return the Pauli error a tagged case claims to fix, as a gate on ``wire``."""
+    return Gate(f"qstack.error_{pauli.lower()}", (wire,), (), _PAULI_MATRICES[pauli])
+
+
+def case_instruments(rule: InstrumentRule) -> tuple[Selection, tuple[tuple[str, InstrumentRule], ...]]:
+    """Inline each case of a fixup's select, giving one select-free instrument per case.
+
+    The selector is opaque, so every case it can return must keep the logical
+    action.  An untagged case replaces the select as it is.  A tagged case is
+    preceded by the error its tag names, on the same wire, so its instrument
+    checks that the case fixes that error.  A backend checks each instrument
+    on its own and never sees a select.
+    """
+    positions = [index for index, op in enumerate(rule.target.operations) if isinstance(op, Selection)]
+    if len(positions) != 1:
+        raise UnsupportedInstrument("a fixup must select exactly once; give each select its own claim")
+    (position,) = positions
+    selection = rule.target.operations[position]
+    assert isinstance(selection, Selection)
+    before, after = rule.target.operations[:position], rule.target.operations[position + 1 :]
+    instruments = []
+    for label, case in selection.cases.items():
+        inlined = [] if case.fixes is None else [_error(case.fixes[1], selection.wires[case.fixes[0]])]
+        inlined.extend(
+            replace(gate, wires=tuple(selection.wires[wire] for wire in gate.wires)) for gate in case.circuit.gates
+        )
+        target = replace(rule.target, operations=(*before, *inlined, *after))
+        instruments.append((label, replace(rule, target=target)))
+    return selection, tuple(instruments)

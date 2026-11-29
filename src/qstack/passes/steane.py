@@ -6,9 +6,10 @@ Each logical syndrome extraction measures the Z checks and then the X checks,
 applying the correction each syndrome selects.  Measurement produces seven
 physical bits and returns one decoded logical bit.
 
-Syndrome extraction and correction are emitted as private helper kernels.  A
-selector chooses the correction kernel from the three-bit syndrome, while a
-decoder converts physical measurement results to the source program's bit.
+Syndrome extraction and correction are emitted as private helper kernels.  For
+each kind of check, a selector chooses the correction kernel from its three-bit
+syndrome, while a decoder converts physical measurement results to the source
+program's bit.
 Each pass invocation creates its own declarations and helper symbols.
 """
 
@@ -24,16 +25,14 @@ from xdsl.ir import SSAValue
 
 from qstack.dialect.cliffords import CxOp, HOp, XOp, ZOp
 from qstack.dialect.core import DecodeOp, DecoderOp, MeasureOp
-from qstack.dialect.qec import SyndromeExtractionOp
 from qstack.encoding import Encoding
 from qstack.passes.base import (
     LoweringContext,
-    LoweringPass,
     PassError,
     require_qubit_group,
 )
 from qstack.passes.contracts import QubitGroup
-from qstack.passes.syndrome_extraction import StabilizerChecks, syndrome_table
+from qstack.passes.stabilizer_code import StabilizerCodePass, syndrome_table
 from qstack.runtime.registry import CallbackRegistry
 
 logger = logging.getLogger("qstack")
@@ -82,10 +81,7 @@ def steane_decode_bits(bits: tuple[int, ...]) -> int:
     if len(bits) != _WIDTH:
         raise ValueError(f"Steane decoding expects {_WIDTH} bits, got {len(bits)}")
     corrected = list(bits)
-    syndrome = tuple(
-        sum(corrected[index] for index in support) % 2
-        for support in _STABILIZER_SUPPORTS
-    )
+    syndrome = tuple(sum(corrected[index] for index in support) % 2 for support in _STABILIZER_SUPPORTS)
     fault = _SYNDROME_TABLE[syndrome]
     if fault is not None:
         corrected[fault] ^= 1
@@ -102,7 +98,7 @@ def _register_callbacks(registry: CallbackRegistry) -> None:
         registry.decoder(_DECODER_IMPLEMENTATION)(steane_decode_bits)
 
 
-class SteaneLowering(LoweringPass):
+class SteaneLowering(StabilizerCodePass):
     """Realize each source qubit as a seven-qubit Steane group.
 
     The pass prepares encoded zero at each allocation, applies the
@@ -114,14 +110,13 @@ class SteaneLowering(LoweringPass):
     pass_id = "qstack.steane"
     preserve_unhandled_operations = False
     encoding = _STEANE_ENCODING
-    _checks = StabilizerChecks(_FAMILY, _STABILIZER_SUPPORTS, phase_rounds=(False, True))
+    family = _FAMILY
 
     def error(self, context: LoweringContext, message: str) -> PassError:
         return SteaneLoweringError(str(super().error(context, message)))
 
     def prepare_run(self, module: ModuleOp) -> LoweringContext:
         context = super().prepare_run(module)
-        self._checks.prepare(module, context, self.encoding.physical_qubits)
         decoder = f"{_FAMILY}.{context.pass_index}:decode"
         context.compiler_callbacks["decoder"] = DecoderOp(decoder, _WIDTH)
         return context
@@ -132,18 +127,11 @@ class SteaneLowering(LoweringPass):
             XOp: self._lower_one_qubit,
             ZOp: self._lower_one_qubit,
             CxOp: self._lower_cx,
-            SyndromeExtractionOp: self._lower_syndrome,
         }
-
-    def _lower_syndrome(self, source, operands, context):
-        group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
-        return self._checks.lower(source, group, context)
 
     def prepare_encoded_zero(self, target_value, context):
         """Prepare the seven fresh target qubits as Steane logical zero."""
-        group = require_qubit_group(
-            target_value, pass_=self, context=context, description="fresh qubit"
-        )
+        group = require_qubit_group(target_value, pass_=self, context=context, description="fresh qubit")
         operations, outputs = _prepare_zero(group.qubits)
         return operations, (QubitGroup(outputs),)
 
@@ -151,9 +139,7 @@ class SteaneLowering(LoweringPass):
         """Apply a supported one-qubit Clifford across the group."""
         operations = []
         transformed = []
-        group = require_qubit_group(
-            operands[0], pass_=self, context=context, description=source.name
-        )
+        group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
         for value in group.qubits:
             gate = type(source)(value)
             gate.location = source.location
@@ -167,15 +153,9 @@ class SteaneLowering(LoweringPass):
         operations = []
         controls = []
         targets = []
-        control_group = require_qubit_group(
-            operands[0], pass_=self, context=context, description="control"
-        )
-        target_group = require_qubit_group(
-            operands[1], pass_=self, context=context, description="target"
-        )
-        for control, target_value in zip(
-            control_group.qubits, target_group.qubits, strict=True
-        ):
+        control_group = require_qubit_group(operands[0], pass_=self, context=context, description="control")
+        target_group = require_qubit_group(operands[1], pass_=self, context=context, description="target")
+        for control, target_value in zip(control_group.qubits, target_group.qubits, strict=True):
             gate = CxOp(control, target_value)
             gate.location = source.location
             operations.append(gate)
@@ -250,5 +230,5 @@ def lower_steane(result: ModuleOp | CompilationResult, registry: CallbackRegistr
     lowering = SteaneLowering()
     output = lowering.run(result)
     _register_callbacks(registry)
-    lowering._checks.register_callbacks(registry, lowering.encoding.physical_qubits)
+    lowering.checks.register_callbacks(registry)
     return output

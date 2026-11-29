@@ -11,7 +11,11 @@ from itertools import product
 
 import numpy as np
 from paulimer import (
-    CliffordUnitary, DensePauli, OutcomeSpecificSimulation, PauliGroup, SparsePauli,
+    CliffordUnitary,
+    DensePauli,
+    OutcomeSpecificSimulation,
+    PauliGroup,
+    SparsePauli,
 )
 
 _PAULI_MATRICES = {
@@ -106,14 +110,16 @@ def _apply_gate(sim, gate, layout, *, conjugate=False):
     parameters are not consulted.
     """
     matrix = tuple(
-        tuple(complex(*entry).conjugate() if conjugate else complex(*entry) for entry in row)
-        for row in gate["matrix"]
+        tuple(complex(*entry).conjugate() if conjugate else complex(*entry) for entry in row) for row in gate["matrix"]
     )
     clifford = _clifford_of(matrix)
     wires = gate["wires"]
     arity = clifford.qubit_count
-    if (len(wires) != arity or len(set(wires)) != arity
-            or any(type(i) is not int or not 0 <= i < len(layout) for i in wires)):
+    if (
+        len(wires) != arity
+        or len(set(wires)) != arity
+        or any(type(i) is not int or not 0 <= i < len(layout) for i in wires)
+    ):
         raise ValueError(f"invalid wires for {gate['name']}")
     sim.apply_clifford(clifford, [layout[i] for i in wires])
 
@@ -134,7 +140,7 @@ def _bell_mismatch(sim, code, outputs, refs):
     if len(outputs) != n * len(refs):
         raise ValueError("circuit has the wrong encoded output width")
     for i, ref in enumerate(refs):
-        for generator in _bell_generators(code, outputs[i * n:(i + 1) * n], ref):
+        for generator in _bell_generators(code, outputs[i * n : (i + 1) * n], ref):
             if not sim.is_stabilizer(generator):
                 return f"encoded Bell stabilizer {generator} is not preserved"
     return None
@@ -158,16 +164,11 @@ class _RandomMeasurement(Exception):
     pass
 
 
-class _UnassignedCase(Exception):
-    def __init__(self, key, labels):
-        self.key, self.labels = key, labels
-
-
-def _run(sim, operations, width, samples, policy):
+def _run(sim, operations, width, samples):
+    """Apply an instrument's gates and measurements; there are no selects to resolve."""
     outcomes = []
-    selected = {}
     random_index = 0
-    for index, op in enumerate(operations):
+    for op in operations:
         if "matrix" in op:
             _apply_gate(sim, op, range(width))
         elif "wire" in op:
@@ -182,25 +183,15 @@ def _run(sim, operations, width, samples, policy):
                 random_index += 1
             outcomes.append(int(sim.outcome_vector[outcome] ^ sample))
         else:
-            bits = _bit_string(outcomes, op["outcomes"])
-            key = op["symbol"], bits
-            if key not in policy:
-                raise _UnassignedCase(key, op["cases"])
-            label = policy[key]
-            record = op["cases"].get(label)
-            if record is None:
-                raise ValueError(f"selector @{key[0]} has inconsistent case labels")
-            for gate in record["circuit"]["gates"]:
-                _apply_gate(sim, gate, op["wires"])
-            selected[index] = label
-    return outcomes, selected
+            raise ValueError("instrument operations must be gates or measurements")
+    return outcomes
 
 
 def _bit_string(outcomes, indices):
     return "".join(str(outcomes[i]) for i in indices)
 
 
-def _branches(start, target, policy):
+def _branches(start, target):
     pending = [()]
     while pending:
         samples = pending.pop()
@@ -208,17 +199,17 @@ def _branches(start, target, policy):
             raise ValueError("instrument exceeds the supported number of independent measurement bits")
         sim, refs = start()
         try:
-            outcomes, selected = _run(sim, target["operations"], target["width"], samples, policy)
+            outcomes = _run(sim, target["operations"], target["width"], samples)
         except _RandomMeasurement:
             pending.extend(((*samples, True), (*samples, False)))
         else:
-            yield sim, refs, outcomes, selected
+            yield sim, refs, outcomes
 
 
 def _allocation(rule, code):
     target = rule["target"]
     sim = OutcomeSpecificSimulation.with_zero_samples(target["width"])
-    _run(sim, target["operations"], target["width"], (), {})
+    _run(sim, target["operations"], target["width"], ())
     for word in (*code["stabilizers"], code["logical_z"]):
         if not sim.is_stabilizer(_pauli(word, target["outputs"])):
             return dict(status="REFUTED", detail=f"prepared state fails signed stabilizer {word}")
@@ -229,7 +220,7 @@ def _measurement(rule, code, encoder):
     target, decoder = rule["target"], rule["decoder"]
     start = lambda: _bell_input(target["width"], code, encoder, 1)
     decoded = {}
-    for sim, (ref,), outcomes, _ in _branches(start, target, {}):
+    for sim, (ref,), outcomes in _branches(start, target):
         bits = _bit_string(outcomes, decoder["outcomes"])
         if sim.is_stabilizer(SparsePauli(f"Z_{ref}")):
             decoded[bits] = 0
@@ -245,6 +236,12 @@ def _measurement(rule, code, encoder):
 
 
 def _fixup(rule, code, encoder):
+    """Check that a fixup, with one case inlined by qstack, implements its source on every branch.
+
+    qstack replaces the select with the case it checks, so the circuit has
+    only gates and measurements.  Every reachable noiseless branch must leave
+    the encoded Bell generators of the source operation in place.
+    """
     source, target = rule["source"], rule["target"]
 
     def start():
@@ -253,53 +250,15 @@ def _fixup(rule, code, encoder):
             _apply_gate(sim, gate, refs, conjugate=True)
         return sim, refs
 
-    # Find one selector table that works across every reachable noiseless branch.
-    pending = [{}]
-    attempts = 0
-    mismatch = None
-    unsupported = None
-    while pending:
-        policy = pending.pop()
-        attempts += 1
-        if attempts > 1024:
-            raise ValueError("fixup exceeds the supported number of selector assignments")
-        selected = set()
-        try:
-            for sim, refs, _, cases in _branches(start, target, policy):
-                mismatch = _bell_mismatch(sim, code, target["outputs"], refs)
-                if mismatch:
-                    break
-                selected.update(cases.items())
-            else:
-                return _fixup_verdict(rule, policy, selected)
-        except _UnassignedCase as choice:
-            pending.extend({**policy, choice.key: label} for label in reversed(choice.labels))
-        except ValueError as exc:
-            unsupported = exc
-    if unsupported is not None:
-        raise unsupported
-    return dict(status="REFUTED", detail=f"no selector table preserves the logical operation: {mismatch}")
-
-
-def _fixup_verdict(rule, policy, selected):
-    tables = {}
-    for (symbol, bits), label in policy.items():
-        tables.setdefault(symbol, {})[bits] = label
-    cases = []
-    for index, op in enumerate(rule["target"]["operations"]):
-        for label, case in op.get("cases", {}).items():
-            verified = (index, label) in selected
-            cases.append(dict(
-                selector=op["symbol"], label=label, kernel=case["kernel"],
-                status="VERIFIED" if verified else "UNSUPPORTED",
-                detail="verified in a reachable noiseless branch" if verified else "case needs an error tag",
-            ))
+    for sim, refs, outcomes in _branches(start, target):
+        mismatch = _bell_mismatch(sim, code, target["outputs"], refs)
+        if mismatch:
+            branch = f" on measurement outcome {''.join(map(str, outcomes))}" if outcomes else ""
+            return dict(status="REFUTED", detail=f"{mismatch}{branch}")
     return dict(
         status="VERIFIED",
         detail="all reachable noiseless branches implement the logical operation",
-        obligations=[dict(kind="selector", symbol=symbol, outcomes=outcomes) for symbol, outcomes in tables.items()],
         covered_kernels=rule["helpers"],
-        cases=cases,
     )
 
 

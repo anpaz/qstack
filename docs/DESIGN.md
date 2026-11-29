@@ -20,7 +20,7 @@ Textual syntax in this document is the syntax the implementation actually parses
 
 This specification makes no claim about code distance, fault tolerance, faulty syndrome extraction, or a noise model.
 
-[`verification-design.md`](verification-design.md) anticipates an _error tag_ on a select case that identifies the error the case is intended to correct, supporting a local, noiseless correctness obligation. **The error tag is specified but not implemented.** `qstack.select` currently carries a callee, bit operands, case arguments, and a case map, and nothing else; there is no attribute for a tag and no verifier rule that reads one. A future noisy design may give the tag a stronger meaning without changing the kernel/callback model below.
+A select case may carry an _error tag_ that names the error the case is meant to correct (Section 4.3). It supports a local, noiseless correctness obligation: [`verification-design.md`](verification-design.md) checks the case with that error applied immediately before it. A future noisy design may give the tag a stronger meaning without changing the kernel/callback model below.
 
 ## 2. Module and kernel model
 
@@ -161,10 +161,12 @@ builtin.module {
 
 ```text
 %results... = qstack.select @selector(%bits...) [%case_args...]
-    {label = @kernel, ...} : (case-argument-types) -> (case-result-types)
+    {label [tag] = @kernel, ...} : (case-argument-types) -> (case-result-types)
 ```
 
 The selector consumes bit operands and returns one of its finite case labels. The selected case kernel is invoked directly with `%case_args...`.
+
+A label may carry an error tag, written between the label and `=`: `"0" #qstack.fixes<0, X> = @fix` claims that `@fix` undoes a Pauli X on case argument 0. A tag names one of X, Y, or Z and one qubit case argument; validation rejects a tag on a label the select does not have or on an argument that is not a qubit. Tags do not affect execution. A compiler pass adds them to the cases of the selects it introduces, and verification reads them.
 
 Bit operands are positional and their count must match the selector's declared arity. The runtime delivers them to the host callback as one tuple, exactly as it does for a decoder. Every case names a `qstack.kernel` whose declared inputs match `%case_args...` and whose declared results match the select's results, so the select has one known result signature. The callback cannot synthesize a new kernel at runtime. This closed case menu is a validation boundary: the verifier can inspect every quantum behavior the callback may select, while the callback may choose only among those already validated kernels.
 
@@ -244,11 +246,10 @@ The following parts of this design are implemented:
   `qstack.pass_history`; its global position determines generated callback and
   helper namespaces.
 - **Callback sources and state.** Compiler-created callbacks receive fresh `family.layer` sources, resolve through shared `family:name` implementations, and have source-local runtime state. Stateful callbacks receive that state explicitly, and each shot starts with fresh state.
-- **Pass verification.** Passes emit encodings, rules, and claims. The verifier checks the claim graph and implicit host wires, invokes rule checkers, and reports the required behavior of introduced callbacks.
+- **Pass verification.** Passes emit encodings, rules, and claims. The verifier checks the claim graph and implicit host wires, invokes rule checkers on every case of an introduced select, and reports the required behavior of introduced decoders.
 
 The remaining gaps relative to the reviewed pass-verification design are:
 
-- **Error tags** on select cases, described in Section 1.2 and in `verification-design.md`.
 - **Classical discharge** of the callback obligations in the verification report.
 - **Noisy semantics**, including any fault-tolerance claim.
 

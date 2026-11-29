@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Literal, Sequence
 
 from qstack.compilation import ArtifactError, CompilationResult, load_artifact, module_text, parse_module
+from qstack.verification.instruments import UnsupportedInstrument, case_instruments
+from qstack.verification.model import CircuitRule, Correction, InstrumentRule
 from qstack.verification.plugins import (
     BackendAttempt,
     CallbackObligation,
@@ -34,6 +36,100 @@ def _with_correction_case_status(result: RuleResult) -> RuleResult:
         detail = f"{result.detail.rstrip('.')}. One or more correction cases are unsupported."
         return replace(result, status="UNSUPPORTED", detail=detail)
     return result
+
+
+def _check_with_backends(
+    rule: CircuitRule | InstrumentRule,
+    kind: str,
+    configured: Sequence[RuleBackend],
+    encoding_kind: str,
+) -> tuple[RuleResult, list[BackendAttempt]]:
+    """Return the first decisive verdict among the configured backends, and every attempt."""
+    outcome = RuleResult(
+        rule.id,
+        "none",
+        "UNSUPPORTED",
+        f"no configured rule backend supports {encoding_kind} encodings for {kind} rules",
+    )
+    attempts: list[BackendAttempt] = []
+    for backend in configured:
+        if not supports_encoding(backend, encoding_kind) or not supports_rule(backend, rule):
+            continue
+        candidate = _with_correction_case_status(backend.check(rule))
+        attempts.append(BackendAttempt.from_result(candidate))
+        if candidate.status != "UNSUPPORTED":
+            return candidate, attempts
+        # Keep case evidence when a later backend can only decline.
+        if candidate.cases or not outcome.cases:
+            outcome = candidate
+    return outcome, attempts
+
+
+def _case_detail(case: Correction, outcome: RuleResult) -> str:
+    if case.fixes is None:
+        claim, failure = "keeps the logical action on every noiseless branch", "does not keep the logical action"
+    else:
+        qubit, pauli = case.fixes
+        claim, failure = f"fixes {pauli} on qubit {qubit}", f"does not fix {pauli} on qubit {qubit}"
+    if outcome.status == "VERIFIED":
+        return claim
+    if outcome.status == "REFUTED":
+        return f"{failure}: {outcome.detail}"
+    return outcome.detail
+
+
+def _check_fixup(
+    rule: InstrumentRule,
+    configured: Sequence[RuleBackend],
+    encoding_kind: str,
+) -> tuple[RuleResult, list[BackendAttempt]]:
+    """Check each case of a fixup's select as its own select-free instrument.
+
+    The selector is opaque, so the rule holds only if every case it can return
+    keeps the logical action: an untagged case as it is, and a tagged case
+    right after the error it claims to fix.
+    """
+    try:
+        selection, instruments = case_instruments(rule)
+    except UnsupportedInstrument as exc:
+        result = RuleResult(rule.id, "structural", "UNSUPPORTED", str(exc))
+        return result, [BackendAttempt.from_result(result)]
+    cases: list[CaseResult] = []
+    outcomes: list[RuleResult] = []
+    attempts: list[BackendAttempt] = []
+    for label, instrument in instruments:
+        outcome, tried = _check_with_backends(instrument, rule.kind, configured, encoding_kind)
+        attempts.extend(tried)
+        outcomes.append(outcome)
+        case = selection.cases[label]
+        cases.append(CaseResult(selection.symbol, label, case.kernel, outcome.status, _case_detail(case, outcome)))
+    refuted = [case.label for case in cases if case.status == "REFUTED"]
+    details = {outcome.detail for outcome in outcomes}
+    status: Status
+    if refuted:
+        status, detail = "REFUTED", f"correction cases {', '.join(refuted)} were refuted"
+    elif any(case.status == "UNSUPPORTED" for case in cases):
+        status = "UNSUPPORTED"
+        detail = details.pop() if len(details) == 1 else "one or more correction cases could not be checked"
+    else:
+        status, detail = "VERIFIED", "every case keeps the logical action, after its error if it is tagged"
+    backends = tuple(dict.fromkeys(outcome.backend for outcome in outcomes))
+    versions = {outcome.backend_version for outcome in outcomes}
+    covered = tuple(
+        dict.fromkeys(
+            kernel for outcome in outcomes if outcome.status == "VERIFIED" for kernel in outcome.covered_kernels
+        )
+    )
+    result = RuleResult(
+        rule.id,
+        ", ".join(backends),
+        status,
+        detail,
+        backend_version=versions.pop() if len(backends) == 1 and len(versions) == 1 else None,
+        cases=tuple(cases),
+        covered_kernels=covered,
+    )
+    return result, list(dict.fromkeys(attempts))
 
 
 @dataclass(frozen=True)
@@ -174,29 +270,13 @@ def verify(
     for rule in artifact.witness.rules:
         sites = tuple(claim.id for claim in artifact.witness.claims if claim.rule == rule.id)
         checked_rule = check_structural_rule(rule, source, target, encoding)
-        attempts: list[BackendAttempt] = []
         if isinstance(checked_rule, RuleResult):
-            outcome = checked_rule
-            attempts.append(BackendAttempt.from_result(outcome))
+            outcome, attempts = checked_rule, [BackendAttempt.from_result(checked_rule)]
+        elif isinstance(checked_rule, InstrumentRule) and checked_rule.kind == "fixup":
+            outcome, attempts = _check_fixup(checked_rule, configured, encoding_kind)
         else:
-            outcome = RuleResult(
-                rule.id,
-                "none",
-                "UNSUPPORTED",
-                f"no configured rule backend supports {encoding_kind} encodings for {rule.kind} rules",
-            )
-            for backend in configured:
-                if not supports_encoding(backend, encoding_kind) or not supports_rule(backend, checked_rule):
-                    continue
-                candidate = _with_correction_case_status(backend.check(checked_rule))
-                attempts.append(BackendAttempt.from_result(candidate))
-                logger.debug("rule %s at %s: %s %s", rule.id, sites, candidate.status, candidate.detail)
-                if candidate.status != "UNSUPPORTED":
-                    outcome = candidate
-                    break
-                # Keep case evidence when a later backend can only decline.
-                if candidate.cases or not outcome.cases:
-                    outcome = candidate
+            outcome, attempts = _check_with_backends(checked_rule, rule.kind, configured, encoding_kind)
+        logger.debug("rule %s at %s: %s %s", rule.id, sites, outcome.status, outcome.detail)
         results.append(replace(outcome, sites=sites, attempts=tuple(attempts)))
     checked_helpers = {}
     callback_rows: dict[tuple[str, str], int | str] = {}
@@ -214,9 +294,11 @@ def verify(
                 if callback_rows.setdefault(key, required) != required:
                     conflicting_rows = True
     kernels = [
-        KernelResult(kernel.kernel, "VERIFIED", f"checked by {checked_helpers[kernel.kernel]} in a fixup rule")
-        if kernel.kernel in artifact.witness.introduced_kernels and kernel.kernel in checked_helpers
-        else kernel
+        (
+            KernelResult(kernel.kernel, "VERIFIED", f"checked by {checked_helpers[kernel.kernel]} in a fixup rule")
+            if kernel.kernel in artifact.witness.introduced_kernels and kernel.kernel in checked_helpers
+            else kernel
+        )
         for kernel in kernels
     ]
     cases = tuple(case for item in results for case in item.cases)
@@ -225,7 +307,7 @@ def verify(
         detail = "one or more rules were refuted"
     elif any(case.status == "UNSUPPORTED" for case in cases):
         status = "UNSUPPORTED"
-        detail = "unreached correction cases need error tags"
+        detail = "one or more correction cases could not be checked"
     elif any(item.status == "UNSUPPORTED" for item in results):
         status = "UNSUPPORTED"
         detail = "one or more rules could not be checked"
@@ -234,7 +316,7 @@ def verify(
         detail = "introduced kernels could not be verified"
     elif conflicting_rows:
         status = "UNSUPPORTED"
-        detail = "independently derived selector tables disagree on a common input"
+        detail = "independently derived callback tables disagree on a common input"
     elif any(item.obligations for item in results):
         status = "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
         detail = "quantum rules verified with pending callback obligations"

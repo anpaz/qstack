@@ -483,12 +483,16 @@ class LoweringPass:
         bits = mapped_operands[:bit_count]
         arguments = mapped_operands[bit_count:]
         result_types = self.encoding.map_types(tuple(result.type for result in source.results))
+        # A tag names one Pauli on one case argument.  An encoding turns that
+        # argument into a code block, so the tag no longer names the error.
+        fixes = source.fixes.data if source.fixes is not None and self.encoding.is_identity else None
         target = SelectOp(
             callee=source.callee,
             bit_operands=bits,
             cases=dict(source.cases.data),
             case_arguments=self._flatten(arguments),
             result_types=result_types,
+            fixes=fixes,
         )
         copy_operation_metadata(source, target)
         return [target], self._group_values(source.results, target.results, context)

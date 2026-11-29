@@ -17,15 +17,12 @@ from qstack.verification.witness_check import _KernelSide, _pattern_at, _callbac
 from qstack.verification.model import Claim, Edge, KernelBoundary, Rule, ValueRef, Witness
 from qstack.verification.patterns import has_qubits
 
-
 if TYPE_CHECKING:
     from qstack.passes.contracts import Replacement
 
 
 def _kernels(module: ModuleOp) -> dict[str, KernelOp]:
-    return {
-        op.sym_name.data: op for op in module.body.ops if isinstance(op, KernelOp)
-    }
+    return {op.sym_name.data: op for op in module.body.ops if isinstance(op, KernelOp)}
 
 
 def _ref(value: SSAValue, side: _KernelSide) -> ValueRef:
@@ -96,7 +93,7 @@ def witness_from_replacements(
         offset = 0
         for old in old_args:
             width = len(encoding.map_types((old.type,)))
-            borrowed.append(edge(old, target_args[offset:offset + width]))
+            borrowed.append(edge(old, target_args[offset : offset + width]))
             offset += width
         all_boundaries.append(KernelBoundary(kernel_name, tuple(borrowed)))
 
@@ -104,8 +101,12 @@ def witness_from_replacements(
             node_id = f"{kernel_name}:n{ordinal}"
             source_ops = tuple(old_side.op_index[op] for op in replacement.source_operations)
             target_ops = tuple(new_side.op_index[op] for op in replacement.target_operations)
-            inputs = tuple(edge(old, (new,) if isinstance(new, SSAValue) else new.qubits) for old, new in replacement.inputs)
-            outputs = tuple(edge(old, (new,) if isinstance(new, SSAValue) else new.qubits) for old, new in replacement.outputs)
+            inputs = tuple(
+                edge(old, (new,) if isinstance(new, SSAValue) else new.qubits) for old, new in replacement.inputs
+            )
+            outputs = tuple(
+                edge(old, (new,) if isinstance(new, SSAValue) else new.qubits) for old, new in replacement.outputs
+            )
             provisional = Claim(node_id, kernel_name, "", source_ops, target_ops, inputs, outputs)
             old_pattern = _pattern_at(provisional, old_side, local_edges, "source", source_hosts)
             new_pattern = _pattern_at(provisional, new_side, local_edges, "target", target_hosts)
@@ -120,21 +121,27 @@ def witness_from_replacements(
             elif encoding.is_identity and isinstance(source_op, CallOp):
                 kind = "inline"
                 callee = source_op.callee.root_reference.data
-            elif not source_ops and target_ops and all(
-                isinstance(op, UnitaryGateOp) for op in replacement.target_operations
+            elif (
+                not source_ops
+                and target_ops
+                and all(isinstance(op, UnitaryGateOp) for op in replacement.target_operations)
             ):
                 kind = "identity_insertion"
-            elif all(isinstance(op, UnitaryGateOp) for op in (
-                *replacement.source_operations, *replacement.target_operations,
-            )):
+            elif all(
+                isinstance(op, UnitaryGateOp)
+                for op in (
+                    *replacement.source_operations,
+                    *replacement.target_operations,
+                )
+            ):
                 kind = "gate"
             elif not encoding.is_identity and isinstance(source_op, AllocOp):
                 kind = "allocation"
             elif not encoding.is_identity and isinstance(source_op, MeasureOp):
                 kind = "measurement"
             elif (
-                source_ops
-                and all(isinstance(op, UnitaryGateOp) for op in replacement.source_operations)
+                # A gate-only source; an empty one is a claim against the identity.
+                all(isinstance(op, UnitaryGateOp) for op in replacement.source_operations)
                 and any(isinstance(op, SelectOp) for op in replacement.target_operations)
             ):
                 kind = "fixup"
@@ -153,7 +160,9 @@ def witness_from_replacements(
                 definition["encoding"] = asdict(encoding)
             payload = json.dumps(
                 definition,
-                sort_keys=True, separators=(",", ":"), allow_nan=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
             )
             rule_id = "rule-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
             all_rules.setdefault(rule_id, Rule(rule_id, old_pattern, new_pattern, kind, callee))
@@ -161,9 +170,12 @@ def witness_from_replacements(
         all_edges.extend(local_edges.values())
 
     return Witness.bind(
-        source, target,
+        source,
+        target,
         encoding=encoding,
-        rules=tuple(all_rules.values()), claims=tuple(all_claims),
-        edges=tuple(all_edges), kernels=tuple(all_boundaries),
+        rules=tuple(all_rules.values()),
+        claims=tuple(all_claims),
+        edges=tuple(all_edges),
+        kernels=tuple(all_boundaries),
         introduced_kernels=introduced_kernels,
     )

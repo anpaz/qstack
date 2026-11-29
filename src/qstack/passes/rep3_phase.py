@@ -18,16 +18,14 @@ from xdsl.dialects.builtin import ModuleOp
 from qstack.compilation import CompilationResult
 from qstack.dialect.cliffords import CxOp, CzOp, HOp, XOp, ZOp
 from qstack.dialect.core import DecodeOp, DecoderOp, MeasureOp
-from qstack.dialect.qec import SyndromeExtractionOp
 from qstack.encoding import Encoding
 from qstack.passes.base import (
     LoweringContext,
-    LoweringPass,
     PassError,
     require_qubit_group,
 )
 from qstack.passes.contracts import QubitGroup
-from qstack.passes.syndrome_extraction import StabilizerChecks
+from qstack.passes.stabilizer_code import StabilizerCodePass
 from qstack.runtime.registry import CallbackRegistry
 
 _FAMILY = "rep3_phase"
@@ -53,7 +51,7 @@ def _register_callbacks(registry: CallbackRegistry) -> None:
         registry.decoder(_IMPLEMENTATION)(_majority_vote)
 
 
-class Rep3PhaseLowering(LoweringPass):
+class Rep3PhaseLowering(StabilizerCodePass):
     """Represent each source qubit in the three-qubit X-basis code.
 
     The declared encoding widens kernel signatures and allocations.  Preparing
@@ -66,7 +64,7 @@ class Rep3PhaseLowering(LoweringPass):
     pass_id = "qstack.rep3-phase"
     preserve_unhandled_operations = False
     encoding = Encoding(3, ("+XXI", "+IXX"), "+ZZZ", "+XII")
-    _checks = StabilizerChecks(_FAMILY, ((0, 1), (1, 2)), phase_rounds=(True,))
+    family = _FAMILY
 
     def error(self, context: LoweringContext, message: str) -> PassError:
         return Rep3PhaseLoweringError(str(super().error(context, message)))
@@ -79,7 +77,6 @@ class Rep3PhaseLowering(LoweringPass):
         implementation.
         """
         context = super().prepare_run(module)
-        self._checks.prepare(module, context, self.encoding.physical_qubits)
         decoder = f"{_FAMILY}.{context.pass_index}:decode"
         context.compiler_callbacks["decoder"] = DecoderOp(decoder, self.encoding.physical_qubits)
         return context
@@ -90,20 +87,13 @@ class Rep3PhaseLowering(LoweringPass):
             XOp: self._lower_x,
             HOp: self._lower_h,
             CxOp: self._lower_cx,
-            SyndromeExtractionOp: self._lower_syndrome,
         }
-
-    def _lower_syndrome(self, source, operands, context):
-        group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
-        return self._checks.lower(source, group, context)
 
     def prepare_encoded_zero(self, target_value, context):
         """Rotate three fresh physical zeros into the encoded ``|+++>`` state."""
         operations = []
         outputs = []
-        group = require_qubit_group(
-            target_value, pass_=self, context=context, description="fresh qubit"
-        )
+        group = require_qubit_group(target_value, pass_=self, context=context, description="fresh qubit")
         for qubit in group.qubits:
             gate = HOp(qubit)
             operations.append(gate)
@@ -114,9 +104,7 @@ class Rep3PhaseLowering(LoweringPass):
         """Implement source X by applying Z to every X-basis component."""
         operations = []
         outputs = []
-        group = require_qubit_group(
-            operands[0], pass_=self, context=context, description=source.name
-        )
+        group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
         for qubit in group.qubits:
             gate = ZOp(qubit)
             gate.location = source.location
@@ -127,9 +115,7 @@ class Rep3PhaseLowering(LoweringPass):
 
     def _lower_h(self, source, operands, context):
         """Implement source H with the pass's H-CZ-CZ three-qubit fragment."""
-        group = require_qubit_group(
-            operands[0], pass_=self, context=context, description=source.name
-        )
+        group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
         q0, q1, q2 = group.qubits
         h = HOp(q0)
         first = CzOp(h.result, q1)
@@ -150,15 +136,9 @@ class Rep3PhaseLowering(LoweringPass):
         operations = []
         controls = []
         targets = []
-        control_group = require_qubit_group(
-            operands[0], pass_=self, context=context, description="control"
-        )
-        target_group = require_qubit_group(
-            operands[1], pass_=self, context=context, description="target"
-        )
-        for control, target_value in zip(
-            control_group.qubits, target_group.qubits, strict=True
-        ):
+        control_group = require_qubit_group(operands[0], pass_=self, context=context, description="control")
+        target_group = require_qubit_group(operands[1], pass_=self, context=context, description="target")
+        for control, target_value in zip(control_group.qubits, target_group.qubits, strict=True):
             gate = CxOp(control, target_value)
             gate.location = source.location
             operations.append(gate)
@@ -197,5 +177,5 @@ def lower_rep3_phase(result: ModuleOp | CompilationResult, registry: CallbackReg
     lowering = Rep3PhaseLowering()
     output = lowering.run(result)
     _register_callbacks(registry)
-    lowering._checks.register_callbacks(registry, lowering.encoding.physical_qubits)
+    lowering.checks.register_callbacks(registry)
     return output
