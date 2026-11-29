@@ -130,28 +130,34 @@ def check_replacements(
             "replacements must cover the source body exactly once in order"
         )
     preceding = dict(inputs)
+    live = set(preceding)
     target_operations: set[Operation] = set()
     for replacement in replacements:
         members = set(replacement.source_operations)
-        if not members:
-            raise PassStructureError(
-                "body replacement must identify source operations"
-            )
-        boundary_inputs = tuple(
-            dict.fromkeys(
+        if members:
+            boundary_inputs = tuple(dict.fromkeys(
                 value
                 for operation in replacement.source_operations
                 for value in operation.operands
                 if value.owner not in members
+            ))
+            boundary_outputs = tuple(
+                value
+                for operation in replacement.source_operations
+                for value in operation.results
+                if not value.uses
+                or any(use.operation not in members for use in value.uses)
             )
-        )
-        boundary_outputs = tuple(
-            value
-            for operation in replacement.source_operations
-            for value in operation.results
-            if not value.uses
-            or any(use.operation not in members for use in value.uses)
-        )
+        else:
+            boundary_inputs = boundary_outputs = tuple(value for value, _ in replacement.inputs)
+            if (
+                not boundary_inputs or not replacement.target_operations
+                or len(set(boundary_inputs)) != len(boundary_inputs)
+                or any(not isinstance(value.type, QubitType) for value in boundary_inputs)
+            ):
+                raise PassStructureError("insertion must use distinct live qubits and have target operations")
+        if not live.issuperset(boundary_inputs):
+            raise PassStructureError("replacement input is not live at its position")
         if tuple(value for value, _ in replacement.inputs) != boundary_inputs:
             raise PassStructureError(
                 "replacement inputs do not match the source fragment boundary"
@@ -166,4 +172,6 @@ def check_replacements(
             )
         check_replacement(replacement, preceding, encoding)
         target_operations.update(replacement.target_operations)
+        live.difference_update(boundary_inputs)
+        live.update(boundary_outputs)
         preceding.update(replacement.outputs)

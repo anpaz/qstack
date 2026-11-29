@@ -19,6 +19,7 @@ from qstack.passes.cliffords2atoms import (
 )
 from qstack.passes.cliffords2h2 import CliffordsToH2Lowering, lower_cliffords_to_h2
 from qstack.passes.inline import InlineCalls
+from qstack.passes.inject_syndrome_extraction import InjectSyndromeExtraction, inject_syndrome_extraction
 from qstack.passes.rep3_bit import (
     Rep3BitLowering,
     lower_rep3_bit,
@@ -42,6 +43,7 @@ __all__ = [
     "CliffordsToH2Lowering",
     "Encoding",
     "InlineCalls",
+    "InjectSyndromeExtraction",
     "LoweringContext",
     "LoweringPass",
     "OptimizationPass",
@@ -53,6 +55,7 @@ __all__ = [
     "Replacement",
     "SteaneLowering",
     "ToyToCliffordsLowering",
+    "inject_syndrome_extraction",
     "lower_cliffords_to_atoms",
     "lower_cliffords_to_h2",
     "lower_rep3_bit",

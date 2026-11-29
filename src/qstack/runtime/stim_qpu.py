@@ -61,7 +61,9 @@ class StimQPU:
             gate.op.name.rsplit(".", 1)[-1],
             list(qubits),
         )
-        if gate.op.name == "cliffords.h":
+        if gate.op.name == "qec.syndrome_extraction":
+            pass
+        elif gate.op.name == "cliffords.h":
             self._sim.h(*qubits)
         elif gate.op.name == "cliffords.x":
             self._sim.x(*qubits)

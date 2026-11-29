@@ -60,7 +60,7 @@ It names a `qstack.kernel`, supplies exactly its declared arguments, and yields 
 
 Other than its `qstack.return` terminator, a kernel body may contain only:
 
-1. a unitary operation from the external dialect active at that layer;
+1. a unitary operation from a registered external dialect;
 2. `qstack.alloc`, which takes no operands and gives one fresh qubit in `|0⟩`;
 3. `qstack.measure`;
 4. `qstack.decode`;
@@ -69,7 +69,9 @@ Other than its `qstack.return` terminator, a kernel body may contain only:
 
 No generic control flow, arithmetic, memory, or arbitrary MLIR operation is permitted. An allocated qubit is linear like any other (§3.1), so it must be consumed: a kernel cannot allocate a qubit and leave it unused. `qstack.alloc` does not touch host state. Classical computation is either an opaque callback boundary or belongs to a future, separately specified dialect.
 
-"A unitary operation from the external dialect" is a structural test, not a fixed list: an operation is a unitary if it satisfies the `UnitaryGateOp` protocol, meaning it exposes a `unitary()` method returning its matrix in standard operand order. The target dialects shipped today are `toy`, `cliffords`, `h2`, and `atoms`, registered in `qstack.dialect.registry`; `register_isa_dialect` admits more without changing the core. A unitary threads its qubit operands to successor results positionally, which is what lets the verifier follow a qubit along its chain.
+A unitary operation satisfies the `UnitaryGateOp` protocol, which exposes a `unitary()` method returning its matrix in standard operand order. A kernel can mix operations from registered dialects. The built-in dialects are `toy`, `cliffords`, `h2`, `atoms`, and `qec`. A unitary threads its qubit operands to successor results positionally, which is what lets the verifier follow a qubit along its chain.
+
+The `qec` dialect defines `syndrome_extraction`, a one-qubit identity unitary in the ideal logical semantics. The `inject_syndrome_extraction` pass inserts it after allocation and on each qubit output of a gate. A code lowering implements each extraction with its own stabilizer measurements, followed by the correction the syndrome selects. The syndrome bits stay inside that implementation. No separate recovery precedes measurement, because the code's decoder corrects the measured bits.
 
 ### 2.4 Structural rules
 
@@ -192,7 +194,7 @@ A callback introduced by a pass must use a declaration, use, and callback source
 
 Executable-IR verification and pass verification are separate checks. The former validates one closed module structurally. The latter checks a source module, target module, and pass-produced witness together, and returns VERIFIED, VERIFIED MODULO CLASSICAL OBLIGATIONS, REFUTED, or UNSUPPORTED.
 
-A witness records the pass's encoding isometry, the rules the pass applied, and the claims of each kernel. A rule is a pair of small source and target patterns; a claim applies one rule at one place in a kernel. The claims of a kernel form a claim graph that must expand, with the rules' source patterns, into the source kernel and, with their target patterns, into the target kernel, so every node is accounted for by exactly one claim. Rules come in a closed but extensible set of kinds: identity and widening rules are checked syntactically, inline rules by graph matching, gate and allocation rules by circuit equivalence through the encoding, and measurement and fixup rules, which introduce a decoder or a selector, by deriving that callback's classical obligation. Each source-target kernel pair is checked independently, and the local results compose through calls to the claim about `@main`. Rewrites outside this rule vocabulary are unsupported rather than accepted by whole-program guessing, while claims that fail to expand into either kernel refute the witness. The complete contract, including its known limitations, is specified in [`verification-design.md`](verification-design.md).
+A witness records the pass's encoding isometry, the rules the pass applied, and the claims of each kernel. A rule is a pair of small source and target patterns; a claim applies one rule at one place in a kernel. The claims of a kernel form a claim graph that must expand, with the rules' source patterns, into the source kernel and, with their target patterns, into the target kernel, so every node is accounted for by exactly one claim. Rules come in a closed but extensible set of kinds: identity and widening rules are checked syntactically, inline rules by graph matching, and gate, identity insertion, and allocation rules by circuit checks through the encoding. Measurement and fixup rules derive a classical obligation for the decoder or selector they introduce. Each source-target kernel pair is checked independently, and the local results compose through calls to the claim about `@main`. Rewrites outside this rule vocabulary are unsupported rather than accepted by whole-program guessing, while claims that fail to expand into either kernel refute the witness. The complete contract, including its known limitations, is specified in [`verification-design.md`](verification-design.md).
 
 ## 5. Example: repeat until one
 
@@ -237,18 +239,17 @@ The following parts of this design are implemented:
 - **Executable-IR validation.** `qstack.validation.validate_module` checks xDSL well-formedness and enforces the current structural, linearity, declaration, and signature-compatibility rules.
 - **Runtime.** A `Machine(num_qubits=..., registry=..., seed=..., noise=..., qpu=...)` evaluates modules through `single_shot(module)` and `eval(module, shots=...)`. One machine can run multiple programs against its callback registry and physical-qubit budget. When `qpu` is omitted, it selects and caches a statevector or Stim backend per evaluated program; an explicit backend fixes that choice for the machine.
 - **Surface language.** QSTACKQASM is a parsed surface syntax with `extern selector`/`extern` declarations, `switch`/`case` continuations, and per-ISA `.inc` includes; it lowers to the IR above.
-- **Fresh-construction passes.** Lowering and optimization passes construct new kernels from explicit source-to-target SSA mappings. Lowering handlers replace one source operation at a time, and the initial Clifford peephole optimizer handles small multi-operation regions.
+- **Fresh-construction passes.** Lowering and optimization passes construct new kernels from explicit source-to-target SSA mappings. Lowering handlers replace one source operation at a time, the Clifford peephole optimizer handles small multi-operation regions, and the QEC scheduler inserts identities on live qubit wires.
 - **Pass provenance.** Each successful pass records its stable identifier in
   `qstack.pass_history`; its global position determines generated callback and
   helper namespaces.
 - **Callback sources and state.** Compiler-created callbacks receive fresh `family.layer` sources, resolve through shared `family:name` implementations, and have source-local runtime state. Stateful callbacks receive that state explicitly, and each shot starts with fresh state.
+- **Pass verification.** Passes emit encodings, rules, and claims. The verifier checks the claim graph and implicit host wires, invokes rule checkers, and reports the required behavior of introduced callbacks.
 
 The remaining gaps relative to the reviewed pass-verification design are:
 
-- **Witness-producing passes and semantic verification.** Passes do not yet emit encodings, rules, or claims, and there is no checker for them or for the derived host wires.
-- **Host-wire derivation and checking.** Callback sources and runtime state isolation are implemented, but the semantic verifier does not yet derive or compare the implicit host wires.
 - **Error tags** on select cases, described in Section 1.2 and in `verification-design.md`.
-- **Callback-obligation data format**, the artifact a pass emits for a classical verifier to discharge.
+- **Classical discharge** of the callback obligations in the verification report.
 - **Noisy semantics**, including any fault-tolerance claim.
 
-Verifier backends, witness serialization, additional claim types, and the other deliberately deferred choices are listed in Section 5 of [`verification-design.md`](verification-design.md).
+Section 5 of [`verification-design.md`](verification-design.md) lists further extensions.

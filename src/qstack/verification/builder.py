@@ -120,6 +120,10 @@ def witness_from_replacements(
             elif encoding.is_identity and isinstance(source_op, CallOp):
                 kind = "inline"
                 callee = source_op.callee.root_reference.data
+            elif not source_ops and target_ops and all(
+                isinstance(op, UnitaryGateOp) for op in replacement.target_operations
+            ):
+                kind = "identity_insertion"
             elif all(isinstance(op, UnitaryGateOp) for op in (
                 *replacement.source_operations, *replacement.target_operations,
             )):

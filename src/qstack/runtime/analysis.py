@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from xdsl.dialects.builtin import ModuleOp
 
 from qstack.dialect.core import UnitaryGateOp
+from qstack.dialect.qec import SyndromeExtractionOp
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,7 @@ class StimCompatibilityError(ValueError):
 
 
 def check_stim_compatible(module: ModuleOp) -> StimCompatibility:
-    """Return whether all executable quantum gates are in the Clifford dialect.
+    """Return whether all executable quantum gates are supported by Stim.
 
     The lowered MLIR operation stream is the source of truth for backend
     selection. Surface includes are intentionally ignored because modules can
@@ -30,7 +31,11 @@ def check_stim_compatible(module: ModuleOp) -> StimCompatibility:
     """
 
     for op in module.walk():
-        if isinstance(op, UnitaryGateOp) and not op.name.startswith("cliffords."):
+        if (
+            isinstance(op, UnitaryGateOp)
+            and not op.name.startswith("cliffords.")
+            and not isinstance(op, SyndromeExtractionOp)
+        ):
             return StimCompatibility(
                 ok=False,
                 reason=f"STIM only supports cliffords.* gates for now; found {op.name}",

@@ -249,8 +249,9 @@ class LoweringPass:
         Its local SSA map lets subsequent handlers use earlier target results.
 
         An override may cover several source operations with one replacement,
-        including the entire body.  The returned source fragments must partition
-        ``operations`` in order; target fragments must remain detached and use
+        including the entire body, or insert a fragment on live source qubits.
+        The returned source fragments must partition ``operations`` in order.
+        Target fragments must remain detached and use
         only their mapped boundary inputs or earlier results within the fragment.
         The kernel driver checks and attaches them after this method returns.
         """
@@ -259,15 +260,34 @@ class LoweringPass:
         for source in operations:
             operands = tuple(value_map[value] for value in source.operands)
             target_operations, outputs = self.lower_operation(source, operands, context)
-            replacement = Replacement(
-                source_operations=(source,),
-                target_operations=tuple(target_operations),
-                inputs=tuple(dict(zip(source.operands, operands, strict=True)).items()),
-                outputs=self._pair_values(source.results, outputs, context),
-            )
+            replacement = self.create_replacement(source, operands, target_operations, outputs, context)
             replacements.append(replacement)
             value_map.update(replacement.outputs)
         return replacements
+
+    def create_replacement(
+        self,
+        source: Operation,
+        operands: tuple[SSAValue | QubitGroup, ...],
+        target_operations: Sequence[Operation],
+        outputs: Sequence[SSAValue | QubitGroup],
+        context: LoweringContext,
+    ) -> Replacement:
+        """Record one source operation and its lowering as a replacement.
+
+        ``operands`` are the mapped operands the lowering received, and
+        ``target_operations`` and ``outputs`` are what ``lower_operation``
+        returned for them.  The outputs must match the source results in
+        number and in the shape the encoding gives them.  The record is
+        detached: the caller adds its outputs to its value map before the next
+        operation, and the kernel driver attaches it after checking.
+        """
+        return Replacement(
+            source_operations=(source,),
+            target_operations=tuple(target_operations),
+            inputs=tuple(dict(zip(source.operands, operands, strict=True)).items()),
+            outputs=self._pair_values(source.results, outputs, context),
+        )
 
     def _check(
         self,
@@ -350,8 +370,8 @@ class LoweringPass:
         """Dispatch one source operation and return target operations and outputs.
 
         Outputs follow source result order and may forward mapped inputs even
-        when no target operation is needed.  The caller wraps this construction
-        result with the source operations and boundary pairs in a Replacement.
+        when no target operation is needed.  The caller passes the result to
+        ``create_replacement`` to record it as a Replacement.
         """
         handler = self.operation_handlers().get(type(source))
         if handler is not None:

@@ -7,7 +7,8 @@ fragments rather than by copying every source operation directly.
 
 Measurement rotates each physical qubit from the X basis to the computational
 basis, measures all three, and returns their majority value as one source-level
-bit.  The pass performs no separate syndrome extraction or active correction.
+bit. Each logical syndrome extraction measures the two X checks and applies
+the Z correction the syndrome selects.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from xdsl.dialects.builtin import ModuleOp
 from qstack.compilation import CompilationResult
 from qstack.dialect.cliffords import CxOp, CzOp, HOp, XOp, ZOp
 from qstack.dialect.core import DecodeOp, DecoderOp, MeasureOp
+from qstack.dialect.qec import SyndromeExtractionOp
 from qstack.encoding import Encoding
 from qstack.passes.base import (
     LoweringContext,
@@ -25,6 +27,7 @@ from qstack.passes.base import (
     require_qubit_group,
 )
 from qstack.passes.contracts import QubitGroup
+from qstack.passes.syndrome_extraction import StabilizerChecks
 from qstack.runtime.registry import CallbackRegistry
 
 _FAMILY = "rep3_phase"
@@ -63,6 +66,7 @@ class Rep3PhaseLowering(LoweringPass):
     pass_id = "qstack.rep3-phase"
     preserve_unhandled_operations = False
     encoding = Encoding(3, ("+XXI", "+IXX"), "+ZZZ", "+XII")
+    _checks = StabilizerChecks(_FAMILY, ((0, 1), (1, 2)), phase_rounds=(True,))
 
     def error(self, context: LoweringContext, message: str) -> PassError:
         return Rep3PhaseLoweringError(str(super().error(context, message)))
@@ -75,6 +79,7 @@ class Rep3PhaseLowering(LoweringPass):
         implementation.
         """
         context = super().prepare_run(module)
+        self._checks.prepare(module, context, self.encoding.physical_qubits)
         decoder = f"{_FAMILY}.{context.pass_index}:decode"
         context.compiler_callbacks["decoder"] = DecoderOp(decoder, self.encoding.physical_qubits)
         return context
@@ -85,7 +90,12 @@ class Rep3PhaseLowering(LoweringPass):
             XOp: self._lower_x,
             HOp: self._lower_h,
             CxOp: self._lower_cx,
+            SyndromeExtractionOp: self._lower_syndrome,
         }
+
+    def _lower_syndrome(self, source, operands, context):
+        group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
+        return self._checks.lower(source, group, context)
 
     def prepare_encoded_zero(self, target_value, context):
         """Rotate three fresh physical zeros into the encoded ``|+++>`` state."""
@@ -183,7 +193,9 @@ class Rep3PhaseLowering(LoweringPass):
 
 
 def lower_rep3_phase(result: ModuleOp | CompilationResult, registry: CallbackRegistry) -> CompilationResult:
-    """Return a phase-repetition-lowered module and install its decoder."""
-    output = Rep3PhaseLowering().run(result)
+    """Return a phase-repetition-lowered module and install its callbacks."""
+    lowering = Rep3PhaseLowering()
+    output = lowering.run(result)
     _register_callbacks(registry)
+    lowering._checks.register_callbacks(registry, lowering.encoding.physical_qubits)
     return output

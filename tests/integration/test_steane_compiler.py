@@ -4,6 +4,7 @@ import pytest
 
 from qstack.compilation import CompilationResult
 from qstack.dialect.core import AllocOp, CallOp, DecoderOp, KernelOp, SelectOp, SelectorOp
+from qstack.passes import inject_syndrome_extraction
 from qstack.passes.steane import lower_steane, steane_decode_bits
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface.lowering import lower
@@ -19,7 +20,7 @@ qubit[1] q; bit[1] c; x q[0]; measure q[0] -> c[0];
 
 def test_steane_generates_named_syndrome_kernels_and_executes() -> None:
     registry = CallbackRegistry()
-    output = lower_steane(lower(parse(_PROGRAM)), registry)
+    output = lower_steane(inject_syndrome_extraction(lower(parse(_PROGRAM))), registry)
     validate_module(output)
     assert any(isinstance(op, KernelOp) and "syndrome" in op.sym_name.data for op in output.body.ops)
     assert any(isinstance(op, CallOp) for op in output.walk())
@@ -34,7 +35,7 @@ def test_steane_generates_named_syndrome_kernels_and_executes() -> None:
 
 
 def test_steane_witness_records_fixups_and_introduced_kernels(tmp_path) -> None:
-    source = CompilationResult.from_module(lower(parse(_PROGRAM)))
+    source = inject_syndrome_extraction(lower(parse(_PROGRAM)))
     result = lower_steane(source, CallbackRegistry()).save(tmp_path / "steane.json")
     loaded = CompilationResult.load(result.artifact_path)
     assert loaded.witness == result.witness
@@ -43,8 +44,8 @@ def test_steane_witness_records_fixups_and_introduced_kernels(tmp_path) -> None:
     assert len(witness.introduced_kernels) == 17
     assert {claim.kernel for claim in witness.claims} == {"main"}
 
-    correction, = (rule for rule in witness.rules if rule.kind == "fixup")
-    assert [op.name for op in correction.source.operations] == ["cliffords.x"]
+    correction, = (rule for rule in witness.rules if rule.source.operations[0].name == "qec.syndrome_extraction")
+    assert correction.kind == "fixup"
     assert any(op.name == "qstack.select" for op in correction.target.operations)
 
     report = verify(loaded, backends=())
@@ -63,38 +64,35 @@ def test_steane_witness_records_fixups_and_introduced_kernels(tmp_path) -> None:
     assert "introduced kernels do not match the target" in report.detail
 
 
-@pytest.mark.parametrize(("gate", "unsupported_count", "helper"), [
-    ("x q[0];", 7, "bit_syndrome"),
-    ("h q[0];", 7, "bit_syndrome"),
-    ("z q[0];", 7, "phase_syndrome"),
-    ("cx q[0],q[1];", 14, "bit_syndrome"),
-])
-def test_steane_verifies_noiseless_fixup_and_reports_unreachable_cases(tmp_path, gate, unsupported_count, helper):
+@pytest.mark.parametrize("gate", ["x q[0];", "h q[0];", "z q[0];", "cx q[0],q[1];"])
+def test_steane_verifies_noiseless_fixup_and_reports_unreachable_cases(tmp_path, gate):
     if not any(backend.name == "pauliverse" for backend in installed_rule_backends()):
         pytest.skip("install ./verifiers/pauliverse")
     source = lower(parse(f'''QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 qubit[2] q; bit[2] c;
 {gate} measure q[0] -> c[0]; measure q[1] -> c[1];'''))
-    step = lower_steane(source, CallbackRegistry())
+    step = lower_steane(inject_syndrome_extraction(source), CallbackRegistry())
     report = verify(step)
     assert report.status == "UNSUPPORTED"
     assert report.detail == "unreached correction cases need error tags"
     verdicts = {item.rule: item for item in report.rules}
-    for rule in step.witness.rules:
-        assert verdicts[rule.id].status == ("UNSUPPORTED" if rule.kind == "fixup" else "VERIFIED")
+    by_op = {rule.source.operations[0].name: verdicts[rule.id] for rule in step.witness.rules}
+    for source_op, verdict in by_op.items():
+        assert verdict.status == ("UNSUPPORTED" if source_op == "qec.syndrome_extraction" else "VERIFIED")
+    assert by_op[f"cliffords.{gate.split()[0]}"].backend == "pauliverse"
 
-    fixup, = (verdicts[rule.id] for rule in step.witness.rules if rule.kind == "fixup")
+    fixup = by_op["qec.syndrome_extraction"]
     assert fixup.backend == "pauliverse"
     assert "all reachable noiseless branches implement the logical operation" in fixup.detail
     selector, = fixup.obligations
     assert selector.outcomes == {"000": "none"}
-    assert selector.symbol == "steane.1:syndrome"
+    assert selector.symbol == "steane.2:syndrome"
     assert selector.implementation == "steane:syndrome"
-    assert sum(case.status == "UNSUPPORTED" for case in fixup.cases) == unsupported_count
+    assert sum(case.status == "UNSUPPORTED" for case in fixup.cases) == 14
     assert all((case.label == "none") == (case.status == "VERIFIED") for case in fixup.cases)
     assert {kernel.kernel for kernel in report.kernels if kernel.status == "VERIFIED"} == {
-        "main", "__qstack_steane_1_identity", f"__qstack_steane_1_{helper}",
+        "main", "__qstack_steane_2_identity", "__qstack_steane_2_bit_syndrome", "__qstack_steane_2_phase_syndrome",
     }
     measurement, = (verdicts[rule.id] for rule in step.witness.rules if rule.kind == "measurement")
     decoder, = measurement.obligations
@@ -110,16 +108,15 @@ def test_steane_decoder_corrects_one_bit_fault() -> None:
 
 def test_repeated_steane_uses_fresh_callback_sources() -> None:
     registry = CallbackRegistry()
-    output = lower_steane(
-        lower_steane(lower(parse(_PROGRAM)), registry), registry
-    )
+    first = lower_steane(inject_syndrome_extraction(lower(parse(_PROGRAM))), registry)
+    output = lower_steane(inject_syndrome_extraction(first), registry)
     validate_module(output)
     assert [op.sym_name.data for op in output.body.ops if isinstance(op, DecoderOp)] == [
-        "steane.1:decode",
         "steane.2:decode",
+        "steane.4:decode",
     ]
     assert [op.sym_name.data for op in output.body.ops if isinstance(op, SelectorOp)] == [
-        "steane.1:syndrome",
         "steane.2:syndrome",
+        "steane.4:syndrome",
     ]
     assert Machine(num_qubits=100, registry=registry).single_shot(output) == [1]

@@ -163,7 +163,8 @@ class Rule:
     source: Pattern
     target: Pattern
     kind: Literal[
-        "identity", "gate", "inline", "allocation", "measurement", "widening", "fixup", "unsupported",
+        "identity", "identity_insertion", "gate", "inline", "allocation", "measurement",
+        "widening", "fixup", "unsupported",
     ]
     callee: str | None = None
 

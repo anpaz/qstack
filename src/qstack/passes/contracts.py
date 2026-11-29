@@ -66,6 +66,9 @@ class Replacement:
     replacement holds the target allocations and any preparation of encoded
     zero, and its one output is the prepared representation.
 
+    An insertion has no source operations. Its boundaries name the same live
+    source qubits in order, with target outputs becoming their new representations.
+
     These records describe construction only.  They retain the two regions
     and boundary correspondence needed for future claims, without asserting
     semantic equivalence.

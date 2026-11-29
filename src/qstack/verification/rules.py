@@ -52,6 +52,21 @@ def _widen(pattern: Pattern, width: int, target_hosts: tuple[str, ...]) -> Patte
                                     properties=properties, hosts=target_hosts),), outputs)
 
 
+def _circuit_rule(rule: Rule, encoding: Encoding) -> CircuitRule | RuleResult:
+    """Project a unitary rule to the circuit pair a backend checks.
+
+    A boundary that reorders its wires becomes swap gates in the circuit, so
+    an empty source that permutes its inputs is checked as that permutation.
+    """
+    try:
+        old, new = pattern_circuit(rule.source), pattern_circuit(rule.target)
+        if new.width != old.width * encoding.physical_qubits:
+            raise ValueError("gate boundary disagrees with the declared encoding width")
+        return CircuitRule(rule.id, old, new, encoding)
+    except ValueError as exc:
+        return RuleResult(rule.id, "structural", "REFUTED", str(exc))
+
+
 def check_structural_rule(
     rule: Rule, source: ModuleOp, target: ModuleOp, encoding: Encoding,
 ) -> RuleResult | CircuitRule | InstrumentRule:
@@ -68,13 +83,11 @@ def check_structural_rule(
     if rule.kind == "gate":
         if rule.callee is not None or not rule.source.operations:
             return verdict("REFUTED", "gate rule requires a nonempty source and no callee")
-        try:
-            old, new = pattern_circuit(rule.source), pattern_circuit(rule.target)
-            if new.width != old.width * encoding.physical_qubits:
-                raise ValueError("gate boundary disagrees with the declared encoding width")
-            return CircuitRule(rule.id, old, new, encoding)
-        except ValueError as exc:
-            return verdict("REFUTED", str(exc))
+        return _circuit_rule(rule, encoding)
+    if rule.kind == "identity_insertion":
+        if rule.callee is not None or rule.source.operations:
+            return verdict("REFUTED", "identity insertion requires an empty source and no callee")
+        return _circuit_rule(rule, encoding)
     if rule.kind == "unsupported":
         return verdict("UNSUPPORTED", "no rule verifier supports this rewrite shape")
     if rule.kind in ("allocation", "measurement", "fixup"):

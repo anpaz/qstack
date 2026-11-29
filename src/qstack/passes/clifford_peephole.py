@@ -104,9 +104,11 @@ class CliffordPeepholeOptimization(OptimizationPass):
                     continue
 
             # Unmatched operations still get explicit preservation records.
-            preserved = super().lower_body((first,), tuple(value_map.items()), context)
-            replacements.extend(preserved)
-            value_map.update(preserved[0].outputs)
+            operands = tuple(value_map[value] for value in first.operands)
+            target_operations, outputs = self.lower_operation(first, operands, context)
+            replacement = self.create_replacement(first, operands, target_operations, outputs, context)
+            replacements.append(replacement)
+            value_map.update(replacement.outputs)
             index += 1
         return replacements
 

@@ -8,6 +8,7 @@ from xdsl.irdl import IRDLOperation
 from qstack.dialect.atoms import Atoms
 from qstack.dialect.cliffords import Cliffords
 from qstack.dialect.h2 import H2
+from qstack.dialect.qec import QEC
 from qstack.dialect.toy import Toy
 
 
@@ -16,6 +17,7 @@ _DIALECTS: dict[str, Dialect] = {
     Toy.name: Toy,
     Cliffords.name: Cliffords,
     H2.name: H2,
+    QEC.name: QEC,
 }
 
 

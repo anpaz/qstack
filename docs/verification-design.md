@@ -279,6 +279,8 @@ The rule kinds below are a closed but extensible vocabulary: a new kind, classic
 
 **Identity.** Both patterns are the same single operation. An identity rule holds trivially and is checked syntactically. It claims every operation the pass leaves untouched, including every pre-existing `decode` and `select`. Under a non-identity encoding, only operations without qubit ports, such as `decode`, keep identity rules.
 
+**Identity insertion.** The source pattern contains no operations and forwards its ordered qubit inputs directly to its outputs. The target pattern contains a unitary fragment on the corresponding wires. The claim binds the source ports to a cut through live qubit edges. Source expansion joins those edges and target expansion inserts the fragment there. The gate equivalence check uses the identity for the source unitary. For example, the logical QEC schedule inserts `qec.syndrome_extraction`, whose matrix is the identity.
+
 **Widening.** Under a non-identity encoding, an operation the pass leaves alone still changes if it has qubit ports, because those ports widen into bundles. A widening rule's target pattern is its source pattern with every qubit port widened into a bundle. It claims a `call`, `select`, or `return` with qubit ports, and is checked syntactically. A widened `call` keeps its callee, and a widened `select` keeps its callback source, symbol, arity, bit operand order, and case map; what the callee or each case kernel does is verified by its own kernel pair (Section 4.4).
 
 **Inline.** The source pattern is a single call; the target pattern is the callee's body as it is in the source module, even if the pass also rewrites the callee itself. The callee's parameters become the pattern's inputs, the operands of its `return` become the pattern's outputs, and its fresh qubits become fresh qubits of the caller. Each inlined callee therefore has its own rule, checked by graph matching. Inlining is exact substitution, so any callee qualifies, including one that measures or invokes callbacks: the copied callback uses execute exactly when the call would have, keeping every host wire intact. A pass that wants to rewrite across a call boundary inlines first and rewrites the copy in a second pass; the module between the two passes is an ordinary valid program. Because the copy is verbatim, inlining under a non-identity encoding cannot typecheck (a source-representation copy cannot wire into target-representation surroundings), so inlining happens before the encoding pass or after it. A callee left unreachable may be dropped. Outlining, the inverse, has no rule kind (Section 3.4).
@@ -302,7 +304,7 @@ target:  measure the bundle → fresh decode ───────────�
 
 The rule holds if that bit is always the one the source measurement would have produced. The raw target bits remain inside the target pattern. The fresh `qstack.decoder` callback remains opaque; the verifier derives and reports the finite behavior it must have for classical discharge under Section 4.3. This is the only rule whose target pattern hands out a newly created bit, which keeps `R_bit` equal at every kernel and host boundary.
 
-**Fixup.** Some rewrites implement a gate with a measurement followed by a correction. A fixup rule's source pattern contains only gates. Its target pattern may allocate qubits, apply gates, measure, and pass the outcomes to one `select` whose selector is fresh; the cases of that `select` are gate-only kernels the pass adds to the target module. No bit leaves the target pattern.
+**Fixup.** Some rewrites implement a gate with measurements followed by conditional operations. A fixup rule's source pattern contains only gates. Its target pattern may allocate qubits, apply gates, measure, and pass the outcomes to one or more `select` operations with fresh selectors. Their cases are gate-only kernels the pass adds to the target module. The measured bits stay inside the target pattern. Code lowerings use this rule to implement `qec.syndrome_extraction` through the code: each round measures the stabilizers, and a fresh selector picks a correction from the syndrome. There `g = I`. Every stabilizer has eigenvalue +1 on a codeword, so only the all-zero syndrome has `G_m E^⊗k ≠ 0`. That outcome leaves the encoded state unchanged, and the selector must return the identity case for it. The correction cases are unreachable in the noiseless semantics; they are treated below.
 
 T-injection is a fixup rule. Its source pattern is a single `t`; its target pattern prepares an ancilla in `T|+⟩`, entangles it with the qubit, measures the ancilla, and lets a fresh selector choose the correction:
 
@@ -327,7 +329,7 @@ for some scalar `c_m`, where `|c_m|²` is the probability of `m`. Every outcome 
 
 A case that cannot be reached in the noiseless semantics, such as a QEC correction case, imposes nothing under this check. It carries an **error tag**, an annotation on the case that names the error the case claims to correct, and is checked by its correction identity (Section 4.3). Error tags are specified but not yet implemented.
 
-**Gates, calls, and callbacks.** Apart from identity, widening, and inline rules, no pattern contains a call or a pre-existing callback. A call must be inlined before a rule can see the callee's operations, and C1 keeps existing callbacks out of every other rule.
+**Gates, calls, and callbacks.** Identity, widening, and inline rules account for calls already in the source. A fixup target may call a helper introduced by the pass. qstack expands the helper from the target IR before the semantic check and binds its input and output wires at the call site. C1 keeps existing callbacks out of other rules.
 
 For example, an encoded transformation of
 
@@ -364,6 +366,7 @@ Each rule is checked once, on its own, however many claims name it. Rules are on
 - **Identity and widening rules** are checked syntactically: the target pattern must be the source pattern itself or, for a widening rule, the source pattern with every qubit port widened into a bundle.
 - **Inline rules** are checked by graph matching: the target pattern must be the same graph as the callee in the source module.
 - **Gate rules** are checked against `G E^⊗k = E^⊗k g`, using gate matrices supplied by the dialect definitions.
+- **Identity insertion rules** use the gate check with `g = I`. The structural check also confirms that the empty source forwards its ports in order.
 - **Allocation rules** are checked by confirming that the preparation circuit takes `|0…0⟩` to `E|0⟩`.
 - **Measurement rules** are checked by deriving the decoder's requirement from `E` and reporting it as a classical obligation (Section 4.3).
 - **Fixup rules** are checked one outcome at a time against `G_m E^⊗k = c_m E^⊗k g`. The same check derives the outcome-to-case map required of the fresh selector. Tagged unreachable correction cases are checked separately under Section 4.3.
@@ -402,6 +405,7 @@ When several callbacks share a fresh source such as `rep3.1`, their per-callback
 The end-to-end claim rests on these facts:
 
 - **Local composition.** Claims compose along the claim graph, so an introduced decoder or selector is justified at the claim that introduces it rather than against an enclosing kernel.
+- **Identity insertion.** A temporary identity node at the claimed cut preserves the full joint state, including entanglement with the rest of the kernel. The acyclic claim graph makes this placement valid. Substituting the checked target pattern at that node therefore preserves behavior. Under an encoding the same argument maintains the relation on the cut's bundles.
 - **Kernel calls.** If a callee pair is related, the corresponding target call preserves the caller's relation.
 - **Kernel composition.** If a kernel's claims relate it to its target, every rule they name holds, and every existing host wire is preserved, the source and target kernels are related.
 - **Root adequacy.** If every reachable kernel pair is related, all pre-existing callback uses and sources are preserved, and every added obligation is discharged, the source and target `@main` are related for the fixed registry and initial state of each callback source.

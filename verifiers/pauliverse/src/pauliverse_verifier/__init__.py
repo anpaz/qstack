@@ -1,22 +1,27 @@
-"""Check stabilizer encodings with signed Pauli operations in Pauliverse."""
+"""Check stabilizer encodings with signed Pauli operations in Pauliverse.
 
+A gate is identified by its matrix, not its name.  Conjugating each X and Z
+generator by the matrix gives the gate's Clifford tableau, so a Clifford gate
+from any dialect is supported and any other matrix is declined.
+"""
+
+from functools import lru_cache
 from importlib.metadata import version
+from itertools import product
 
+import numpy as np
 from paulimer import (
-    CliffordUnitary, OutcomeSpecificSimulation, PauliGroup, SparsePauli, UnitaryOpcode,
+    CliffordUnitary, DensePauli, OutcomeSpecificSimulation, PauliGroup, SparsePauli,
 )
 
-_H = 2**-0.5
-_GATES = {
-    "cliffords.x": (UnitaryOpcode.X, ((0, 1), (1, 0))),
-    "cliffords.y": (UnitaryOpcode.Y, ((0, -1j), (1j, 0))),
-    "cliffords.z": (UnitaryOpcode.Z, ((1, 0), (0, -1))),
-    "cliffords.h": (UnitaryOpcode.Hadamard, ((_H, _H), (_H, -_H))),
-    "cliffords.s": (UnitaryOpcode.SqrtZ, ((1, 0), (0, 1j))),
-    "cliffords.cx": (UnitaryOpcode.ControlledX, ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 0, 1), (0, 0, 1, 0))),
-    "cliffords.cz": (UnitaryOpcode.ControlledZ, ((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, -1))),
-    "qstack.swap": (UnitaryOpcode.Swap, ((1, 0, 0, 0), (0, 0, 1, 0), (0, 1, 0, 0), (0, 0, 0, 1))),
+_PAULI_MATRICES = {
+    "I": np.eye(2, dtype=complex),
+    "X": np.array([[0, 1], [1, 0]], dtype=complex),
+    "Y": np.array([[0, -1j], [1j, 0]], dtype=complex),
+    "Z": np.array([[1, 0], [0, -1]], dtype=complex),
 }
+_MAX_GATE_ARITY = 3
+_TOLERANCE = 1e-9
 _IDENTITY = dict(physical_qubits=1, stabilizers=(), logical_x="+X", logical_z="+Z")
 
 
@@ -50,23 +55,67 @@ def _encoding_clifford(code):
     return CliffordUnitary.group_encoding_clifford_of(generators, n + 1)
 
 
+def _word_matrix(word):
+    """Return the matrix of a Pauli word; wire zero is the most significant index."""
+    result = np.eye(1, dtype=complex)
+    for letter in word:
+        result = np.kron(result, _PAULI_MATRICES[letter])
+    return result
+
+
+@lru_cache(maxsize=None)
+def _clifford_of(matrix):
+    """Return the Clifford that acts on Paulis as ``matrix`` does by conjugation.
+
+    ``matrix`` is a tuple of rows of complex entries in standard operand order.
+    The image of each X and Z generator must be a single signed Pauli word;
+    otherwise the gate is not a Clifford.  A global phase cancels.
+    """
+    u = np.array(matrix, dtype=complex)
+    dim = len(matrix)
+    arity = dim.bit_length() - 1
+    if u.shape != (dim, dim) or dim != 2**arity or not 1 <= arity <= _MAX_GATE_ARITY:
+        raise ValueError(f"gate matrix must be 2^k by 2^k with 1 <= k <= {_MAX_GATE_ARITY}")
+    if not np.allclose(u @ u.conj().T, np.eye(dim), atol=_TOLERANCE):
+        raise ValueError("gate matrix is not unitary")
+    words = ["".join(letters) for letters in product("IXYZ", repeat=arity)]
+    images = []
+    for wire in range(arity):
+        for letter in "XZ":
+            generator = "".join(letter if i == wire else "I" for i in range(arity))
+            image = u @ _word_matrix(generator) @ u.conj().T
+            terms = [
+                (word, coefficient)
+                for word in words
+                if abs(coefficient := np.trace(_word_matrix(word).conj().T @ image) / dim) > _TOLERANCE
+            ]
+            if len(terms) != 1:
+                raise ValueError("not a Clifford gate")
+            word, coefficient = terms[0]
+            if abs(coefficient.imag) > _TOLERANCE or abs(abs(coefficient.real) - 1) > _TOLERANCE:
+                raise ValueError("not a Clifford gate")
+            images.append(DensePauli(("-" if coefficient.real < 0 else "") + word))
+    # Conjugation by a unitary preserves commutation, so the images form a valid tableau.
+    return CliffordUnitary.from_images(images)
+
+
 def _apply_gate(sim, gate, layout, *, conjugate=False):
-    name = gate["name"]
-    if name not in _GATES:
-        raise ValueError(f"unsupported gate {name}")
-    opcode, expected = _GATES[name]
-    matrix = tuple(tuple(complex(*entry) for entry in row) for row in gate["matrix"])
+    """Apply a gate by its matrix, or its complex conjugate when ``conjugate``.
+
+    The matrix already includes any gate parameters, so the name and the
+    parameters are not consulted.
+    """
+    matrix = tuple(
+        tuple(complex(*entry).conjugate() if conjugate else complex(*entry) for entry in row)
+        for row in gate["matrix"]
+    )
+    clifford = _clifford_of(matrix)
     wires = gate["wires"]
-    if matrix != expected or gate["parameters"]:
-        raise ValueError(f"unsupported semantics for {name}")
-    arity = len(expected).bit_length() - 1
+    arity = clifford.qubit_count
     if (len(wires) != arity or len(set(wires)) != arity
             or any(type(i) is not int or not 0 <= i < len(layout) for i in wires)):
-        raise ValueError(f"invalid wires for {name}")
-    # Conjugating Y changes only a global phase.
-    if conjugate and name == "cliffords.s":
-        opcode = UnitaryOpcode.SqrtZInv
-    sim.apply_unitary(opcode, [layout[i] for i in wires])
+        raise ValueError(f"invalid wires for {gate['name']}")
+    sim.apply_clifford(clifford, [layout[i] for i in wires])
 
 
 def _bell_input(width, code, encoder, logical_width):
