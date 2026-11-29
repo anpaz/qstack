@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>$filename · Docket</title>
+<title>Docket: $filename</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -37,16 +37,17 @@
   .layout { display: grid; grid-template-columns: minmax(225px, 295px) minmax(0, 1fr); gap: 20px; }
   .sidebar, .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
   .sidebar { align-self: start; padding: 14px; }
-  .sidebar h2 { font-size: 0.95rem; margin: 8px 5px; }
-  .sidebar h2:not(:first-child) { margin-top: 20px; }
+  .sidebar > details + details { margin-top: 12px; }
+  .sidebar > details > summary { font-size: 0.95rem; font-weight: 650; padding: 5px; cursor: pointer; }
+  .sidebar > details > p { margin: 4px 6px; }
   .sidebar a {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ink);
     padding: 7px 6px; border-radius: 5px; text-decoration: none; overflow-wrap: anywhere;
   }
   .sidebar a:hover, .sidebar a[aria-current] { background: var(--selected); }
   .sidebar a[aria-current] { color: var(--accent); }
-  .sidebar .rule-count { font-size: 0.8rem; text-align: end; }
-  .sidebar .introduced-kernels { margin: 12px 5px 0; }
+  .sidebar a .muted { font-size: 0.8rem; text-align: end; }
+  .sidebar .introduced-kernels { margin: 8px 5px 0; }
   .panel { padding: clamp(14px, 2vw, 26px); margin: 0 0 14px; }
   .panel-heading, .graph-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; }
   .graph-heading { justify-content: space-between; margin: 18px 0 8px; }
@@ -79,19 +80,37 @@
   .graph-frame svg .edge polygon, .graph-frame svg .edge text { fill: currentColor; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 0.8rem; color: var(--muted); }
   .rule-legend { margin: 0 0 8px; }
-  .patterns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 18px 0 24px; }
+  .pattern-view { margin: 18px 0 24px; }
+  .expand-patterns { margin-top: 12px; }
+  .patterns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .patterns h3 { margin-bottom: 8px; }
+  .pattern-dialog {
+    width: calc(100% - 24px); height: calc(100% - 24px); max-width: none; max-height: none;
+    padding: 0; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  }
+  .pattern-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  .pattern-dialog::backdrop { background: #0008; }
+  .pattern-toolbar, .zoom-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .pattern-toolbar { justify-content: space-between; padding: 14px; border-bottom: 1px solid var(--border); }
+  .pattern-dialog-body { overflow: auto; padding: 14px; }
+  .pattern-dialog .graph-frame svg { height: auto; }
+  .expand-patterns, .pattern-toolbar button {
+    font: inherit; padding: 4px 10px; cursor: pointer; color: var(--ink); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 5px;
+  }
+  .expand-patterns:hover, .pattern-toolbar button:hover:not(:disabled) { background: var(--selected); }
+  .pattern-toolbar button:disabled { opacity: 0.5; cursor: default; }
+  .zoom-controls output { min-width: 4ch; text-align: center; font-variant-numeric: tabular-nums; }
   .sites { margin: 8px 0 0; padding-inline-start: 22px; }
   @media (max-width: 740px) {
-    .layout, .patterns { grid-template-columns: minmax(0, 1fr); }
+    .layout { grid-template-columns: minmax(0, 1fr); }
     .sidebar { max-height: 15rem; overflow: auto; }
   }
 </style>
 </head>
 <body>
 <header>
-  <h1>Docket</h1>
-  <p><code>$filename</code></p>
+  <h1>Docket: <code>$filename</code></h1>
   <p>$summary</p>
   $available_backends
 </header>
@@ -99,6 +118,20 @@
   <nav class="sidebar" aria-label="Witness index">$navigation</nav>
   <main>$panels</main>
 </div>
+<dialog class="pattern-dialog" aria-labelledby="pattern-dialog-title">
+  <div class="pattern-toolbar">
+    <h2 id="pattern-dialog-title">Rule circuits</h2>
+    <div class="zoom-controls" role="group" aria-label="Circuit zoom">
+      <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+      <output id="zoom-level">100%</output>
+      <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" id="zoom-fit">Fit width</button>
+      <button type="button" id="zoom-reset">Reset zoom</button>
+    </div>
+    <form method="dialog"><button autofocus>Close</button></form>
+  </div>
+  <div class="pattern-dialog-body"></div>
+</dialog>
 <template id="wire-legend">
   <p class="legend"><span>q · Qubit</span><span>bit · Classical bit</span><span>Dashed · Host dependency</span></p>
 </template>
@@ -110,17 +143,74 @@
     heading.parentElement.append(legend.content.cloneNode(true));
   }
   function showPanel(focus) {
-    const active = panels.find(panel => "#" + panel.id === location.hash) || panels[0];
+    const target = document.getElementById(location.hash.slice(1));
+    const active = target?.closest("[data-panel]") || panels[0];
     if (!active) return;
+    const obligation = target?.matches(".classical-obligation") ? target : null;
     for (const panel of panels) panel.hidden = panel !== active;
     for (const link of navigation) {
-      if (link.hash === "#" + active.id) link.setAttribute("aria-current", "location");
+      if (link.hash === "#" + (obligation || active).id) link.setAttribute("aria-current", "location");
       else link.removeAttribute("aria-current");
     }
-    if (focus) active.focus();
+    if (obligation) {
+      obligation.open = true;
+      if (focus) obligation.querySelector("summary").focus({ preventScroll: true });
+      obligation.scrollIntoView({ block: "start" });
+    } else if (focus) active.focus();
+  }
+  for (const link of navigation) {
+    link.addEventListener("click", () => {
+      if (link.hash === location.hash) showPanel(true);
+    });
   }
   window.addEventListener("hashchange", () => showPanel(true));
   showPanel(false);
+
+  const patternDialog = document.querySelector(".pattern-dialog");
+  const dialogBody = patternDialog.querySelector(".pattern-dialog-body");
+  const zoomOut = document.getElementById("zoom-out");
+  const zoomIn = document.getElementById("zoom-in");
+  const zoomLevel = document.getElementById("zoom-level");
+  const minZoom = 0.25;
+  const maxZoom = 4;
+  let zoom = 1;
+  let patternView;
+
+  function setZoom(scale) {
+    zoom = scale;
+    for (const svg of dialogBody.querySelectorAll(".graph-frame svg")) {
+      svg.style.width = svg.width.baseVal.value * zoom + "px";
+    }
+    zoomLevel.value = Math.round(zoom * 100) + "%";
+    zoomOut.disabled = zoom <= minZoom;
+    zoomIn.disabled = zoom >= maxZoom;
+  }
+  zoomOut.addEventListener("click", () => setZoom(Math.max(minZoom, zoom / 1.25)));
+  zoomIn.addEventListener("click", () => setZoom(Math.min(maxZoom, zoom * 1.25)));
+  document.getElementById("zoom-reset").addEventListener("click", () => setZoom(1));
+  document.getElementById("zoom-fit").addEventListener("click", () => {
+    let scale = 1;
+    for (const frame of dialogBody.querySelectorAll(".graph-frame")) {
+      const style = getComputedStyle(frame);
+      const width = frame.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      scale = Math.min(scale, width / frame.querySelector("svg").width.baseVal.value);
+    }
+    setZoom(scale);
+  });
+  for (const button of document.querySelectorAll(".expand-patterns")) {
+    button.addEventListener("click", () => {
+      patternView = button.closest(".pattern-view");
+      dialogBody.append(patternView.querySelector(".patterns"));
+      patternDialog.showModal();
+      dialogBody.scrollTop = 0;
+      setZoom(1);
+    });
+  }
+  patternDialog.addEventListener("close", () => {
+    for (const svg of dialogBody.querySelectorAll(".graph-frame svg")) svg.style.removeProperty("width");
+    patternView.prepend(dialogBody.firstElementChild);
+    patternView.querySelector(".expand-patterns").focus({ preventScroll: true });
+  });
 </script>
 </body>
 </html>

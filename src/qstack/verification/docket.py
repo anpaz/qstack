@@ -249,12 +249,12 @@ def _rule_legend(verdicts: set[str | None]) -> str:
     return f'<p class="legend rule-legend"><strong>Rule verdicts</strong>{"".join(entries)}</p>' if entries else ""
 
 
-def _navigation(label: str, entries: list[tuple[str, str, str]]) -> str:
-    if not entries:
-        return f'<h2>{label}</h2><p class="muted">None recorded</p>'
-    return f"<h2>{label}</h2>" + "".join(
+def _navigation(label: str, entries: list[tuple[str, str, str]], extra: str = "") -> str:
+    links = "".join(
         f'<a href="#{link}"><span>{escape(name)}</span>{annotation}</a>' for link, name, annotation in entries
     )
+    content = links + extra or '<p class="muted">None recorded</p>'
+    return f'<details open><summary>{label}</summary>{content}</details>'
 
 
 def _introduced_kernel_list(
@@ -294,9 +294,10 @@ def _rule_panel(
     dot: str,
     link: str,
     missing_status: str | None,
-) -> str:
+) -> tuple[str, list[tuple[str, str, str]]]:
     verdict = _status(report.status if report else missing_status)
     backend = ""
+    obligation_entries = []
     if report and report.backend == "none":
         backend = f"<p>{escape(report.detail)}</p>"
     elif report:
@@ -310,15 +311,19 @@ def _rule_panel(
         )
         backend += f'<details><summary>Backends tried</summary><ol class="sites">{attempts}</ol></details>'
     if report and report.obligations:
-        for obligation in report.obligations:
+        for i, obligation in enumerate(report.obligations):
+            obligation_link = f"{link}-obligation-{i}"
+            kind = escape(obligation.kind)
+            obligation_entries.append((obligation_link, f"@{obligation.symbol}", f'<span class="muted">{kind}</span>'))
             rows = "".join(
                 f"<li><code>{escape(bits)}</code> → <code>{escape(str(value))}</code></li>"
                 for bits, value in sorted(obligation.outcomes.items())
             )
             context = " The callback must preserve its context." if obligation.preserves_context else ""
             backend += (
-                f'<details><summary>Classical obligation for <code>@{escape(obligation.symbol)}</code></summary>'
-                f'<p>Required {escape(obligation.kind)} outputs for reachable inputs.{context}</p>'
+                f'<details class="classical-obligation" id="{obligation_link}">'
+                f'<summary>Classical obligation for <code>@{escape(obligation.symbol)}</code></summary>'
+                f'<p>Required {kind} outputs for reachable inputs.{context}</p>'
                 f'<ul class="sites">{rows}</ul></details>'
             )
     if report and report.cases:
@@ -347,15 +352,19 @@ def _rule_panel(
     applications = (
         f'<ul class="sites">{"".join(site_rows)}</ul>' if site_rows else '<p class="muted">None recorded</p>'
     )
-    return f"""
+    panel = f"""
 <section class="panel" id="{link}" data-panel tabindex="-1">
   <div class="panel-heading"><h2>{escape(_rule_name(rule))}</h2>{verdict}</div>
   <p class="muted">{escape(rule.kind)} rule · <code>{escape(rule.id)}</code></p>
   {backend}
-  <div class="patterns">{diagrams}</div>
+  <div class="pattern-view">
+    <div class="patterns">{diagrams}</div>
+    <button type="button" class="expand-patterns" aria-haspopup="dialog">Expand circuits</button>
+  </div>
   <h3>Applications</h3>
   {applications}
 </section>"""
+    return panel, obligation_entries
 
 
 def _match_report(
@@ -447,7 +456,7 @@ def generate_docket(
     missing_status = "NOT_CHECKED" if report else None
     missing_kernel_status = "NOT_RECORDED" if matched_by_path else missing_status
     panels = []
-    kernel_entries, rule_entries = [], []
+    kernel_entries, rule_entries, obligation_entries = [], [], []
     introduced_kernels = ""
     witness = artifact.witness
     if witness is not None:
@@ -519,12 +528,17 @@ def generate_docket(
             link = f"rule-{i}"
             verdict = rule_results.get(rule.id)
             rule_entries.append((link, _rule_name(rule), _status(verdict.status if verdict else missing_status)))
-            panels.append(_rule_panel(rule, verdict, claims_by_rule[rule.id], kernel_links, dot, link, missing_status))
+            panel, obligations = _rule_panel(rule, verdict, claims_by_rule[rule.id], kernel_links, dot, link, missing_status)
+            panels.append(panel)
+            obligation_entries.extend(obligations)
 
     if not panels:
         panels.append('<p class="panel">This compilation step recorded no rules or kernels.</p>')
     template = Template(files("qstack.verification").joinpath("viewer.html").read_text(encoding="utf-8"))
     report_note = " · Matched using the report’s recorded artifact" if matched_by_path else ""
+    navigation = _navigation("Kernels", kernel_entries, introduced_kernels) + _navigation("Rules", rule_entries)
+    if report:
+        navigation += _navigation("Classical obligations", obligation_entries)
     html = template.substitute(
         filename=escape(artifact_path.name),
         summary=(
@@ -534,7 +548,7 @@ def generate_docket(
             else '<span class="muted">Witness only</span>'
         ),
         available_backends=_available_backends(report),
-        navigation=_navigation("Kernels", kernel_entries) + introduced_kernels + _navigation("Rules", rule_entries),
+        navigation=navigation,
         panels="\n".join(panels),
     )
     output_path.write_text(html, encoding="utf-8")

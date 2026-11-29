@@ -40,7 +40,7 @@ from qstack.verification import (
     verify,
     witness_from_replacements,
 )
-from qstack.verification.plugins import ExternalRuleBackend
+from qstack.verification.plugins import CallbackObligation, ExternalRuleBackend
 from qstack.verification.witness_check import _KernelSide, _callback_sources, _pattern_at
 import qstack.verification.plugins as rule_backends
 
@@ -599,12 +599,16 @@ def test_witness_report_overlays_only_matching_check_results(tmp_path, monkeypat
     monkeypatch.setattr("qstack.verification.verifier.installed_rule_backends", unexpected_verification)
     assert generate_docket(result, witness_only=True) is None
     witness_only = output.read_text()
-    assert "<h1>Docket</h1>" in witness_only
+    assert f"<h1>Docket: <code>{result.artifact_path.name}</code></h1>" in witness_only
+    assert f"<title>Docket: {result.artifact_path.name}</title>" in witness_only
     assert "Witness only" in witness_only
     assert 'xlink:href="#rule-1"' in witness_only
     assert 'xlink:title="site · rule rewrite"' in witness_only
     assert ">site</text>" not in witness_only
-    assert "Source pattern" in witness_only and "Target pattern" in witness_only
+    assert witness_only.index("Source pattern") < witness_only.index("Target pattern") < witness_only.index("Expand circuits")
+    assert '<details open><summary>Kernels</summary>' in witness_only
+    assert '<details open><summary>Rules</summary>' in witness_only
+    assert "Classical obligations" not in witness_only
     assert "<strong>Verifier</strong>" not in witness_only
     assert "Rule verdicts" not in witness_only
     assert "Rule backends used" not in witness_only
@@ -653,6 +657,31 @@ def test_witness_report_overlays_only_matching_check_results(tmp_path, monkeypat
     with pytest.raises(ValueError, match="different compilation artifact"):
         generate_docket(result.artifact_path, output, report=report)
     assert output.read_text() == annotated
+
+
+@pytest.mark.skipif(shutil.which("dot") is None, reason="HTML graph export uses Graphviz")
+def test_docket_indexes_classical_obligations_from_a_saved_report(tmp_path):
+    source, old = _program([HOp, HOp])
+    target, new = _program([])
+    result = _result(source, target, _witness(source, target, old, new), tmp_path)
+    report = verify(result, backends=())
+    rewrite = next(rule for rule in report.rules if rule.rule == "rewrite")
+    obligations = (
+        CallbackObligation("decoder", "decode<&>", "source", "decode", {"00": 0}),
+        CallbackObligation("selector", "select", "source", "select", {"00": "none"}),
+    )
+    report_path = tmp_path / "report.json"
+    replace(report, rules=(replace(rewrite, obligations=obligations),)).save(report_path)
+
+    output = tmp_path / "docket.html"
+    generate_docket(result, output, report=report_path)
+    html = output.read_text()
+    navigation = html.split('</nav>', 1)[0]
+    assert navigation.index('<summary>Rules</summary>') < navigation.index('<summary>Classical obligations</summary>')
+    for i, symbol, kind in ((0, "decode&lt;&amp;&gt;", "decoder"), (1, "select", "selector")):
+        link = f"rule-1-obligation-{i}"
+        assert f'<a href="#{link}"><span>@{symbol}</span><span class="muted">{kind}</span></a>' in navigation
+        assert f'id="{link}"><summary>Classical obligation for <code>@{symbol}</code>' in html
 
 
 @pytest.mark.skipif(shutil.which("dot") is None, reason="HTML graph export uses Graphviz")
