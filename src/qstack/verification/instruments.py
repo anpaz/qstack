@@ -80,11 +80,9 @@ class _Projector:
     def helper_pattern(self, name: str) -> Pattern:
         if name not in self.introduced:
             raise UnsupportedInstrument(f"@{name} is not an introduced helper")
-        kernel = self.kernels[name]
-        block = kernel.body.block
-        return extract_pattern(
-            kernel, tuple(range(len(block.ops) - 1)), block.args, block.last_op.operands, self.hosts
-        )
+        block = self.kernels[name].body.block
+        body = tuple(block.ops)
+        return extract_pattern(body[:-1], block.args, body[-1].operands, self.hosts)
 
     def emit(self, pattern: Pattern, arguments: tuple[int, ...]) -> tuple[int, ...]:
         values = {ValueRef("arg", i): item for i, item in enumerate(arguments)}

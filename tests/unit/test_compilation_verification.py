@@ -482,6 +482,41 @@ def test_locally_convex_claims_can_still_form_a_global_cycle(tmp_path):
     assert not report.rules
 
 
+def test_a_claim_whose_region_leaves_and_reenters_is_a_cycle(tmp_path):
+    # Claim A holds both H gates of h; x; h, so its region is left for B's X and re-entered.
+    block = Block()
+    qubit = AllocOp()
+    first = HOp(qubit.result)
+    middle = XOp(first.results[0])
+    last = HOp(middle.results[0])
+    measure = MeasureOp(operand=last.results[0])
+    block.add_ops([qubit, first, middle, last, measure, ReturnOp(operands=[measure.result])])
+    source = ModuleOp([KernelOp("main", input_types=[], result_types=[BitType()], region=Region([block]))])
+    target = source.clone()
+    refs = {"q": 0, "first": 1, "middle": 2, "last": 3, "bit": 4}
+    edges = tuple(
+        Edge(name, "main", (ValueRef("result", index),), (ValueRef("result", index),)) for name, index in refs.items()
+    )
+    claims = (
+        Claim("alloc", "main", "alloc", (0,), (0,), (), ("q",)),
+        Claim("A", "main", "A", (1, 3), (1, 3), ("q", "middle"), ("first", "last")),
+        Claim("B", "main", "B", (2,), (2,), ("first",), ("middle",)),
+        Claim("measure", "main", "measure", (4,), (4,), ("last",), ("bit",)),
+        Claim("return", "main", "return", (5,), (5,), ("bit",), ()),
+    )
+    witness = _bind(
+        source,
+        target,
+        claims,
+        edges,
+        {"alloc": "identity", "A": "gate", "B": "gate", "measure": "identity", "return": "identity"},
+    )
+    report = verify(_result(source, target, witness, tmp_path), backends=())
+    assert report.status == "REFUTED"
+    assert "claim graph is cyclic" in report.detail
+    assert [(item.kernel, item.status) for item in report.kernels] == [("main", "REFUTED")]
+
+
 def test_graph_patterns_ignore_independent_gate_order():
     def module(reverse):
         block = Block()
@@ -605,9 +640,13 @@ def test_witness_report_overlays_only_matching_check_results(tmp_path, monkeypat
     assert 'xlink:href="#rule-1"' in witness_only
     assert 'xlink:title="site · rule rewrite"' in witness_only
     assert ">site</text>" not in witness_only
-    assert witness_only.index("Source pattern") < witness_only.index("Target pattern") < witness_only.index("Expand circuits")
-    assert '<details open><summary>Kernels</summary>' in witness_only
-    assert '<details open><summary>Rules</summary>' in witness_only
+    assert (
+        witness_only.index("Source pattern")
+        < witness_only.index("Target pattern")
+        < witness_only.index("Expand circuits")
+    )
+    assert "<details open><summary>Kernels</summary>" in witness_only
+    assert "<details open><summary>Rules</summary>" in witness_only
     assert "Classical obligations" not in witness_only
     assert "<strong>Verifier</strong>" not in witness_only
     assert "Rule verdicts" not in witness_only
@@ -676,8 +715,8 @@ def test_docket_indexes_classical_obligations_from_a_saved_report(tmp_path):
     output = tmp_path / "docket.html"
     generate_docket(result, output, report=report_path)
     html = output.read_text()
-    navigation = html.split('</nav>', 1)[0]
-    assert navigation.index('<summary>Rules</summary>') < navigation.index('<summary>Classical obligations</summary>')
+    navigation = html.split("</nav>", 1)[0]
+    assert navigation.index("<summary>Rules</summary>") < navigation.index("<summary>Classical obligations</summary>")
     for i, symbol, kind in ((0, "decode&lt;&amp;&gt;", "decoder"), (1, "select", "selector")):
         link = f"rule-1-obligation-{i}"
         assert f'<a href="#{link}"><span>@{symbol}</span><span class="muted">{kind}</span></a>' in navigation

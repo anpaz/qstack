@@ -32,19 +32,11 @@ def _unique(items: tuple, label: str) -> dict[str, object]:
 
 
 def _kernels(module: ModuleOp) -> dict[str, KernelOp]:
-    return {
-        op.sym_name.data: op
-        for op in module.body.ops
-        if isinstance(op, KernelOp)
-    }
+    return {op.sym_name.data: op for op in module.body.ops if isinstance(op, KernelOp)}
 
 
 def _declarations(module: ModuleOp) -> dict[str, Operation]:
-    return {
-        op.sym_name.data: op
-        for op in module.body.ops
-        if isinstance(op, (DecoderOp, SelectorOp))
-    }
+    return {op.sym_name.data: op for op in module.body.ops if isinstance(op, (DecoderOp, SelectorOp))}
 
 
 @dataclass
@@ -67,30 +59,16 @@ class _KernelSide:
         return results[ref.slot]
 
     def region_boundary(self, indices: tuple[int, ...]) -> tuple[set[SSAValue], set[SSAValue]]:
-        _require(len(set(indices)) == len(indices) and tuple(sorted(indices)) == indices, "region operations must be unique and ordered")
+        _require(
+            len(set(indices)) == len(indices) and tuple(sorted(indices)) == indices,
+            "region operations must be unique and ordered",
+        )
         _require(all(0 <= index < len(self.ops) for index in indices), "region operation index out of range")
         region = {self.ops[index] for index in indices}
-        # A fragment may contain disjoint operations, but no dataflow path may
-        # leave the fragment and later enter it again.
-        frontier = [
-            use.operation
-            for op in region
-            for result in op.results
-            for use in result.uses
-            if use.operation not in region
-        ]
-        visited: set[Operation] = set()
-        while frontier:
-            op = frontier.pop()
-            _require(op not in region, "claim region has a path that leaves and re-enters")
-            if op in visited:
-                continue
-            visited.add(op)
-            frontier.extend(
-                use.operation
-                for result in op.results
-                for use in result.uses
-            )
+        # A fragment may contain disjoint operations.  A dataflow path that
+        # leaves it and later re-enters runs through other claims, so it is a
+        # cycle in the claim graph, which ``_check_acyclic`` rejects once per
+        # kernel.
         external_inputs = {
             operand
             for op in region
@@ -98,25 +76,29 @@ class _KernelSide:
             if not isinstance(operand.owner, Operation) or operand.owner not in region
         }
         external_outputs = {
-            result
-            for op in region
-            for result in op.results
-            if any(use.operation not in region for use in result.uses)
+            result for op in region for result in op.results if any(use.operation not in region for use in result.uses)
         }
         return external_inputs, external_outputs
 
 
 def _values(
-    claim: Claim, edges: dict[str, Edge], side: _KernelSide,
-    projection: str, *, output: bool,
+    claim: Claim,
+    edges: dict[str, Edge],
+    side: _KernelSide,
+    projection: str,
+    *,
+    output: bool,
 ) -> tuple[SSAValue, ...]:
     ids = claim.outputs if output else claim.inputs
     return tuple(side.value(ref) for edge_id in ids for ref in getattr(edges[edge_id], projection))
 
 
 def _pattern_at(
-    claim: Claim, side: _KernelSide, edges: dict[str, Edge],
-    projection: str, sources: dict[str, set[str]],
+    claim: Claim,
+    side: _KernelSide,
+    edges: dict[str, Edge],
+    projection: str,
+    sources: dict[str, set[str]],
 ) -> Pattern:
     indices = getattr(claim, projection + "_ops")
     inputs = _values(claim, edges, side, projection, output=False)
@@ -132,7 +114,7 @@ def _pattern_at(
     _require(not (actual_inputs & declared_outputs), f"{claim.id}: consumed {projection} input was forwarded")
     _require(not (actual_outputs & declared_inputs), f"{claim.id}: internal {projection} output is also an input")
     try:
-        return extract_pattern(side.kernel, indices, inputs, outputs, sources)
+        return extract_pattern(tuple(side.ops[index] for index in indices), inputs, outputs, sources)
     except (TypeError, ValueError) as exc:
         raise WitnessError(f"{claim.id}: {projection} pattern: {exc}") from exc
 
@@ -154,8 +136,12 @@ def _callback_sources(module: ModuleOp) -> dict[str, set[str]]:
 
 
 def _host_sequence(
-    kernel: KernelOp, claims_by_op: dict[int, Claim], rules: dict[str, Rule],
-    sources: dict[str, set[str]], *, source_side: bool,
+    kernel: KernelOp,
+    claims_by_op: dict[int, Claim],
+    rules: dict[str, Rule],
+    sources: dict[str, set[str]],
+    *,
+    source_side: bool,
 ) -> dict[str, tuple[str, ...]]:
     sequence: dict[str, list[str]] = defaultdict(list)
     for index, op in enumerate(kernel.body.block.ops):
@@ -174,7 +160,9 @@ def _host_sequence(
 
 
 def _check_acyclic(
-    claims: list[Claim], boundaries: tuple[str, ...], hosts: dict[str, tuple[str, ...]],
+    claims: list[Claim],
+    boundaries: tuple[str, ...],
+    hosts: dict[str, tuple[str, ...]],
 ) -> None:
     """Check the whole contraction, including implicit host dependencies."""
     producers = {edge: claim.id for claim in claims for edge in claim.outputs}
@@ -217,7 +205,10 @@ class KernelResult:
 
 
 def check_witness_structure(
-    source_module: ModuleOp, target_module: ModuleOp, witness: Witness, *,
+    source_module: ModuleOp,
+    target_module: ModuleOp,
+    witness: Witness,
+    *,
     record_kernel: Callable[[KernelResult], None] | None = None,
 ) -> None:
     """Check coverage, bindings, and graph expansions independently of rules."""
@@ -241,13 +232,21 @@ def check_witness_structure(
         _require(resolve_callback(name).source not in existing_sources, f"@{name}: callback source is not fresh")
     for name, old in source_declarations.items():
         new = target_declarations[name]
-        _require(old.name == new.name and old.attributes == new.attributes and old.properties == new.properties, f"callback declaration @{name} changed")
+        _require(
+            old.name == new.name and old.attributes == new.attributes and old.properties == new.properties,
+            f"callback declaration @{name} changed",
+        )
     rules = _unique(witness.rules, "rule")
     claims = _unique(witness.claims, "claim")
     edges = _unique(witness.edges, "edge")
-    _require(set(rules) == {claim.rule for claim in claims.values()}, "rule definitions do not match claim applications")
+    _require(
+        set(rules) == {claim.rule for claim in claims.values()}, "rule definitions do not match claim applications"
+    )
     boundaries = {item.name: item for item in witness.kernels}
-    _require(len(boundaries) == len(witness.kernels) and set(boundaries) == set(source_kernels), "kernel boundaries are incomplete")
+    _require(
+        len(boundaries) == len(witness.kernels) and set(boundaries) == set(source_kernels),
+        "kernel boundaries are incomplete",
+    )
     _require(all(claim.kernel in source_kernels for claim in claims.values()), "claim names unknown kernel")
     _require(all(edge.kernel in source_kernels for edge in edges.values()), "edge names unknown kernel")
     source_hosts, target_hosts = _callback_sources(source_module), _callback_sources(target_module)
@@ -255,9 +254,12 @@ def check_witness_structure(
     def check_kernel(name: str, old_kernel: KernelOp) -> None:
         new_kernel = target_kernels[name]
         old_side, new_side = _KernelSide(old_kernel), _KernelSide(new_kernel)
-        _require(encoding.map_types(old_kernel.input_types) == tuple(new_kernel.input_types)
-                 and encoding.map_types(old_kernel.declared_result_types) == tuple(new_kernel.declared_result_types)
-                 and old_kernel.attributes == new_kernel.attributes, f"@{name}: kernel signature or attributes changed")
+        _require(
+            encoding.map_types(old_kernel.input_types) == tuple(new_kernel.input_types)
+            and encoding.map_types(old_kernel.declared_result_types) == tuple(new_kernel.declared_result_types)
+            and old_kernel.attributes == new_kernel.attributes,
+            f"@{name}: kernel signature or attributes changed",
+        )
         local_claims = [claim for claim in claims.values() if claim.kernel == name]
         local_edges = {key: edge for key, edge in edges.items() if edge.kernel == name}
         producers: Counter[str] = Counter(boundaries[name].inputs)
@@ -270,26 +272,52 @@ def check_witness_structure(
             edge = local_edges[edge_id]
             _require(edge.source == (ValueRef("arg", index),), f"@{name}: source input edge differs")
             count = len(encoding.map_types((old_kernel.input_types[index],)))
-            _require(edge.target == tuple(ValueRef("arg", i) for i in range(offset, offset + count)), f"@{name}: target input edge differs")
+            _require(
+                edge.target == tuple(ValueRef("arg", i) for i in range(offset, offset + count)),
+                f"@{name}: target input edge differs",
+            )
             offset += count
         for edge in local_edges.values():
             _require(len(edge.source) == 1, f"{edge.id}: expected one source value")
             typ = old_side.value(edge.source[0]).type
-            _require(tuple(new_side.value(ref).type for ref in edge.target) == encoding.map_types((typ,)), f"{edge.id}: edge types differ")
+            _require(
+                tuple(new_side.value(ref).type for ref in edge.target) == encoding.map_types((typ,)),
+                f"{edge.id}: edge types differ",
+            )
         for claim in local_claims:
-            _require(all(edge in local_edges for edge in (*claim.inputs, *claim.outputs)), f"{claim.id}: unknown or cross-kernel edge")
+            _require(
+                all(edge in local_edges for edge in (*claim.inputs, *claim.outputs)),
+                f"{claim.id}: unknown or cross-kernel edge",
+            )
             producers.update(claim.outputs)
             consumers.update(claim.inputs)
-            for projection, side, host_uses in (("source", old_side, source_hosts), ("target", new_side, target_hosts)):
+            for projection, side, host_uses in (
+                ("source", old_side, source_hosts),
+                ("target", new_side, target_hosts),
+            ):
                 for index in getattr(claim, projection + "_ops"):
-                    _require(index not in coverage[projection], f"@{name}: {projection} operation {index} covered twice")
+                    _require(
+                        index not in coverage[projection], f"@{name}: {projection} operation {index} covered twice"
+                    )
                     coverage[projection][index] = claim
                 actual = _pattern_at(claim, side, local_edges, projection, host_uses)
-                _require(actual == getattr(rules[claim.rule], projection), f"{claim.id}: {projection} site does not instantiate rule {claim.rule}")
+                _require(
+                    actual == getattr(rules[claim.rule], projection),
+                    f"{claim.id}: {projection} site does not instantiate rule {claim.rule}",
+                )
         for projection, side in (("source", old_side), ("target", new_side)):
-            _require(set(coverage[projection]) == set(range(len(side.ops))), f"@{name}: {projection} operation coverage is incomplete")
-        _require(all(count == 1 for count in producers.values()) and set(producers) == set(local_edges), f"@{name}: each edge needs one producer")
-        _require(all(count == 1 for count in consumers.values()) and set(consumers) == set(local_edges), f"@{name}: each edge needs one consumer")
+            _require(
+                set(coverage[projection]) == set(range(len(side.ops))),
+                f"@{name}: {projection} operation coverage is incomplete",
+            )
+        _require(
+            all(count == 1 for count in producers.values()) and set(producers) == set(local_edges),
+            f"@{name}: each edge needs one producer",
+        )
+        _require(
+            all(count == 1 for count in consumers.values()) and set(consumers) == set(local_edges),
+            f"@{name}: each edge needs one consumer",
+        )
         old_hosts = _host_sequence(old_kernel, coverage["source"], rules, source_hosts, source_side=True)
         new_hosts = _host_sequence(new_kernel, coverage["target"], rules, target_hosts, source_side=False)
         if encoded:

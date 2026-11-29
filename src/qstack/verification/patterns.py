@@ -8,7 +8,7 @@ from typing import Mapping, Sequence
 from xdsl.ir import Operation, SSAValue
 
 from qstack.callbacks import resolve_callback
-from qstack.dialect.core import CallOp, DecodeOp, KernelOp, SelectOp, UnitaryGateOp
+from qstack.dialect.core import CallOp, DecodeOp, SelectOp, UnitaryGateOp
 from qstack.verification.model import Circuit, Gate, Pattern, PatternOp, ValueRef
 
 QUBIT = "!qstack.qubit"
@@ -97,29 +97,31 @@ def canonical_pattern(pattern: Pattern) -> Pattern:
 
 
 def extract_pattern(
-    kernel: KernelOp,
-    indices: Sequence[int],
+    region: Sequence[Operation],
     inputs: Sequence[SSAValue],
     outputs: Sequence[SSAValue],
     sources: Mapping[str, set[str]],
 ) -> Pattern:
-    """Read an actual IR fragment as a graph with numbered boundary ports."""
+    """Read an actual IR fragment, its operations in block order, as a graph with numbered boundary ports."""
     refs = {value: ValueRef("arg", index) for index, value in enumerate(inputs)}
     operations: list[PatternOp] = []
-    body = tuple(kernel.body.block.ops)
-    for index in indices:
-        op = body[index]
+    for op in region:
         try:
             operands = tuple(refs[value] for value in op.operands)
         except KeyError as exc:
             raise ValueError("pattern operand is outside its boundary") from exc
         gate = Gate.from_op(op, ()) if isinstance(op, UnitaryGateOp) else None
-        operations.append(PatternOp(
-            op.name, operands, tuple(str(value.type) for value in op.results),
-            tuple((name, str(value)) for name, value in sorted(op.properties.items())),
-            tuple((name, str(value)) for name, value in sorted(op.attributes.items())),
-            gate, operation_sources(op, sources),
-        ))
+        operations.append(
+            PatternOp(
+                op.name,
+                operands,
+                tuple(str(value.type) for value in op.results),
+                tuple((name, str(value)) for name, value in sorted(op.properties.items())),
+                tuple((name, str(value)) for name, value in sorted(op.attributes.items())),
+                gate,
+                operation_sources(op, sources),
+            )
+        )
         for slot, value in enumerate(op.results):
             refs[value] = ValueRef("result", len(operations) - 1, slot)
     try:
@@ -152,10 +154,10 @@ def pattern_circuit(pattern: Pattern) -> Circuit:
     # A boundary permutation is part of the rule, not an ignored renaming.
     order = [live[ref] for ref in pattern.outputs]
     swap = (
-        ((1., 0.), (0., 0.), (0., 0.), (0., 0.)),
-        ((0., 0.), (0., 0.), (1., 0.), (0., 0.)),
-        ((0., 0.), (1., 0.), (0., 0.), (0., 0.)),
-        ((0., 0.), (0., 0.), (0., 0.), (1., 0.)),
+        ((1.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
+        ((0.0, 0.0), (0.0, 0.0), (1.0, 0.0), (0.0, 0.0)),
+        ((0.0, 0.0), (1.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
+        ((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (1.0, 0.0)),
     )
     for desired in range(len(order)):
         actual = order[desired]

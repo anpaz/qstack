@@ -19,7 +19,7 @@ from qstack.verification.witness_check import _callback_sources
 
 
 def _widen(pattern: Pattern, width: int, target_hosts: tuple[str, ...]) -> Pattern:
-    op, = pattern.operations
+    (op,) = pattern.operations
 
     def expand(types: tuple[str, ...], *, arguments: bool):
         ports = {}
@@ -48,8 +48,11 @@ def _widen(pattern: Pattern, width: int, target_hosts: tuple[str, ...]) -> Patte
         bit_count, _ = sizes.get_values()
         props[segments] = str(DenseArrayBase.from_list(i32, [bit_count, len(operands) - bit_count]))
         properties = tuple(sorted(props.items()))
-    return Pattern(inputs, (replace(op, operands=operands, result_types=result_types,
-                                    properties=properties, hosts=target_hosts),), outputs)
+    return Pattern(
+        inputs,
+        (replace(op, operands=operands, result_types=result_types, properties=properties, hosts=target_hosts),),
+        outputs,
+    )
 
 
 def _circuit_rule(rule: Rule, encoding: Encoding) -> CircuitRule | RuleResult:
@@ -68,9 +71,13 @@ def _circuit_rule(rule: Rule, encoding: Encoding) -> CircuitRule | RuleResult:
 
 
 def check_structural_rule(
-    rule: Rule, source: ModuleOp, target: ModuleOp, encoding: Encoding,
+    rule: Rule,
+    source: ModuleOp,
+    target: ModuleOp,
+    encoding: Encoding,
 ) -> RuleResult | CircuitRule | InstrumentRule:
     """Check syntactic rules and project semantic rules for a backend."""
+
     def verdict(status, detail):
         return RuleResult(rule.id, "structural", status, detail)
 
@@ -78,7 +85,9 @@ def check_structural_rule(
         if rule.callee is not None or rule.source != rule.target or len(rule.source.operations) != 1:
             return verdict("REFUTED", "identity rule must pair the same single operation")
         if not encoding.is_identity and has_qubits(rule.source):
-            return verdict("REFUTED", "a qubit operation under a nonidentity encoding requires a semantic rule or widening")
+            return verdict(
+                "REFUTED", "a qubit operation under a nonidentity encoding requires a semantic rule or widening"
+            )
         return verdict("VERIFIED", "identical operation graphs")
     if rule.kind == "gate":
         if rule.callee is not None or not rule.source.operations:
@@ -99,14 +108,19 @@ def check_structural_rule(
             return verdict("REFUTED", str(exc))
     if rule.kind == "widening":
         if (
-            encoding.is_identity or rule.callee is not None
-            or len(rule.source.operations) != 1 or len(rule.target.operations) != 1
+            encoding.is_identity
+            or rule.callee is not None
+            or len(rule.source.operations) != 1
+            or len(rule.target.operations) != 1
             or rule.source.operations[0].name not in ("qstack.call", "qstack.select", "qstack.return")
         ):
             return verdict("REFUTED", "widening requires one call, select, or return under an encoding")
         old, new = rule.source.operations[0], rule.target.operations[0]
         # Widened callees can use new callbacks. The claim graph checks old host traces.
-        if not set(old.hosts) <= set(new.hosts) or _widen(rule.source, encoding.physical_qubits, new.hosts) != rule.target:
+        if (
+            not set(old.hosts) <= set(new.hosts)
+            or _widen(rule.source, encoding.physical_qubits, new.hosts) != rule.target
+        ):
             return verdict("REFUTED", "widening does not preserve the operation and ordered ports")
         return verdict("VERIFIED", "operation preserved with ordered qubit bundles")
     if rule.kind == "inline":
@@ -127,11 +141,7 @@ def check_structural_rule(
         ):
             return verdict("REFUTED", "inline source does not match the callee's call interface")
         body = tuple(callee.body.block.ops)
-        expected = extract_pattern(
-            callee, tuple(range(len(body) - 1)),
-            callee.body.block.args, body[-1].operands,
-            _callback_sources(source),
-        )
+        expected = extract_pattern(body[:-1], callee.body.block.args, body[-1].operands, _callback_sources(source))
         if rule.target != expected:
             return verdict("REFUTED", "inline target is not an exact copy of the source callee")
         return verdict("VERIFIED", "exact source-callee graph substitution")
