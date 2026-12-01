@@ -8,9 +8,9 @@ import random
 import numpy as np
 from qdk.simulation import Instrument, Operation, StateVectorSimulator
 
-from qstack.dialect.core import UnitaryGateOp
+from qstack.dialect.core import PreparationOp, UnitaryGateOp
 from qstack.runtime.noise import NoiseChannel, NoiselessChannel
-from qstack.runtime.qpu import GateApplication
+from qstack.runtime.qpu import GateApplication, PreparationApplication
 
 logger = logging.getLogger("qstack")
 
@@ -77,6 +77,22 @@ class StateVectorQPU:
             qubits = [qubits[1], qubits[0]]
         self.apply_unitary(name, unitary, qubits)
 
+    def prepare(self, preparation: PreparationApplication) -> None:
+        """Take freshly allocated ``|0>`` wires to the preparation's state.
+
+        Any unitary whose first column is the state does this.  QR completes
+        the state to one, and the phase of the first column is restored.
+        """
+        state = np.asarray(preparation.op.state(), dtype=complex).reshape(-1)
+        basis = np.eye(state.shape[0], dtype=complex)
+        basis[:, 0] = state
+        unitary, triangle = np.linalg.qr(basis)
+        unitary[:, 0] *= triangle[0, 0]
+        # The state's first wire is its most significant bit, and the simulator
+        # indexes wires from the least significant, as in ``apply_gate``.
+        qubits = list(reversed(preparation.qubits))
+        self.apply_unitary(f"prepare:{self._semantic_cache_key(preparation.op)}", unitary, qubits)
+
     def apply_unitary(self, name: str, unitary: np.ndarray, qubits: list[int]) -> None:
         if self._sim is None:
             raise RuntimeError("qpu has not been restarted")
@@ -84,7 +100,7 @@ class StateVectorQPU:
         self._sim.apply_operation(self._gate_op(name, unitary), qubits)
 
     @staticmethod
-    def _semantic_cache_key(op: UnitaryGateOp) -> str:
+    def _semantic_cache_key(op: UnitaryGateOp | PreparationOp) -> str:
         values = []
         for name, attr in sorted(op.properties.items()):
             value = getattr(getattr(attr, "value", None), "data", attr)

@@ -21,7 +21,6 @@ from qstack.dialect.cliffords import CxOp, HOp, XOp, ZOp
 from qstack.dialect.core import (
     AllocOp,
     CallOp,
-    FixesAttr,
     KernelOp,
     MeasureOp,
     ReturnOp,
@@ -33,6 +32,7 @@ from qstack.encoding import Encoding
 from qstack.passes.base import LoweringContext, LoweringPass, require_qubit_group
 from qstack.passes.contracts import QubitGroup, Replacement
 from qstack.runtime.registry import CallbackRegistry
+from qstack.verification.model import CaseTag
 
 
 @dataclass(frozen=True)
@@ -137,12 +137,13 @@ class StabilizerChecks:
         """Return the claims that implement one extraction, a round per kind of check.
 
         Each round measures one kind of check and applies the correction the
-        syndrome selects.  Each correction case is tagged with the error it
-        fixes.  A code with one kind of check replaces the extraction with its
-        round.  A code with both kinds replaces the extraction with the
-        identity and inserts each round after it as a claim against the
-        identity, so each claim has one ``select``.  A round's syndrome bits go
-        only to its own ``select``, so no bit leaves its claim.
+        syndrome selects.  Each claim tags each correction case with the error
+        it fixes; the identity case is the default.  A code with one kind of
+        check replaces the extraction with its round.  A code with both kinds
+        replaces the extraction with the identity and inserts each round after
+        it as a claim against the identity, so each claim has one ``select``.
+        A round's syndrome bits go only to its own ``select``, so no bit leaves
+        its claim.
         """
         data = group.qubits
         data_types = [QubitType()] * len(data)
@@ -158,27 +159,26 @@ class StabilizerChecks:
                 cases=cases,
                 case_arguments=extract.results[round_.arity :],
                 result_types=data_types,
-                fixes={str(index): FixesAttr(index, round_.pauli) for index in range(len(round_.corrections))},
             )
+            # The identity case is the default; each correction case undoes one error.
+            tags = tuple(CaseTag(str(index), fixes=(index, round_.pauli)) for index in range(len(round_.corrections)))
             extract.location = last.location = source.location
             data = tuple(last.results)
-            rounds.append((extract, last))
+            rounds.append((extract, last, tags))
         if last is not None:
             # As in other lowerings, the operation that produces the final
             # representation carries the source operation's attributes.
             last.attributes.update(source.attributes)
         (value,), (result,) = source.operands, source.results
         if len(rounds) == 1:
-            ((extract, select),) = rounds
-            return [
-                Replacement(
-                    (source,), (extract, select), ((value, group),), ((result, QubitGroup(tuple(select.results))),)
-                )
-            ]
-        claims = [Replacement((source,), (), ((value, group),), ((result, group),))]
-        for extract, select in rounds:
+            ((extract, select, tags),) = rounds
             outputs = ((result, QubitGroup(tuple(select.results))),)
-            claims.append(Replacement((), (extract, select), claims[-1].outputs, outputs))
+            return [Replacement((source,), (extract, select), ((value, group),), outputs, tags, kind="fixup")]
+        # The extraction's matrix is the identity, so the empty target is a gate rule.
+        claims = [Replacement((source,), (), ((value, group),), ((result, group),), kind="gate")]
+        for extract, select, tags in rounds:
+            outputs = ((result, QubitGroup(tuple(select.results))),)
+            claims.append(Replacement((), (extract, select), claims[-1].outputs, outputs, tags, kind="fixup"))
         return claims
 
     def register_callbacks(self, registry: CallbackRegistry) -> None:
@@ -227,8 +227,8 @@ class StabilizerCodePass(LoweringPass):
                 group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
                 claims = self.checks.claims(source, group, context)
             else:
-                target_operations, outputs = self.lower_operation(source, operands, context)
-                claims = [self.create_replacement(source, operands, target_operations, outputs, context)]
+                target_operations, outputs, kind = self.lower_operation(source, operands, context)
+                claims = [self.create_replacement(source, operands, target_operations, outputs, context, kind=kind)]
             for claim in claims:
                 replacements.append(claim)
                 value_map.update(claim.outputs)
@@ -293,7 +293,7 @@ def _correction_kernel(name: str, width: int, gate_type=None, index: int | None 
     """Build a case kernel that applies ``gate_type`` on qubit ``index``, or nothing.
 
     A Pauli is its own inverse, so the kernel fixes that same Pauli on that
-    qubit; the select's case for it carries the tag.
+    qubit; the claim's tag for the select's case says so.
     """
     qubit_types = [QubitType()] * width
     block = Block(arg_types=qubit_types)

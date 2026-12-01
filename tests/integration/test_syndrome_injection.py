@@ -1,9 +1,10 @@
+from dataclasses import replace
+
 import pytest
-from xdsl.dialects.builtin import DictionaryAttr
 
 from qstack.compilation import CompilationResult, module_text, parse_module
 from qstack.dialect.cliffords import CxOp, XOp
-from qstack.dialect.core import AllocOp, FixesAttr, KernelOp, MeasureOp
+from qstack.dialect.core import AllocOp, KernelOp, MeasureOp
 from qstack.dialect.qec import SyndromeExtractionOp
 from qstack.passes import (
     LoweringPass,
@@ -16,6 +17,7 @@ from qstack.passes.stabilizer_code import StabilizerChecks
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface import compile_qasm
 from qstack.verification import installed_rule_backends, verify
+from qstack.verification.model import CaseTag
 
 _ONE = """QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
@@ -78,12 +80,13 @@ def test_insertion_is_verified_by_its_matrix_and_not_its_placement(tmp_path):
                             (after,),
                             ((source.qubit, before),),
                             ((source.qubit, after.result),),
+                            kind="identity_insertion",
                         )
                     )
                     value_map[source.qubit] = after.result
                 operands = tuple(value_map[value] for value in source.operands)
-                target_operations, outputs = self.lower_operation(source, operands, context)
-                replacement = self.create_replacement(source, operands, target_operations, outputs, context)
+                target_operations, outputs, kind = self.lower_operation(source, operands, context)
+                replacement = self.create_replacement(source, operands, target_operations, outputs, context, kind=kind)
                 replacements.append(replacement)
                 value_map.update(replacement.outputs)
             return replacements
@@ -107,9 +110,8 @@ def test_rep3_lowers_explicit_syndrome_operations(lowering):
     assert not any(isinstance(op, SyndromeExtractionOp) for op in step.module.walk())
     pauli = "X" if lowering is lower_rep3_bit else "Z"
     text = module_text(step.module)
-    # Each correction case carries its tag on its label, and no kernel is tagged.
-    assert f'"1" #qstack.fixes<1, {pauli}> = @' in text
-    assert "qstack.fixes =" not in text
+    # Tags describe the claim, so they are on its rule and not in the IR.
+    assert "qstack.fixes" not in text
     assert module_text(parse_module(text)) == text
     report = verify(step)
     verdicts = {result.rule: result for result in report.rules}
@@ -118,6 +120,7 @@ def test_rep3_lowers_explicit_syndrome_operations(lowering):
     # With one kind of check, each extraction lowers directly to its round.
     (extraction,) = (rule for rule in step.witness.rules if rule.kind == "fixup")
     assert [op.name for op in extraction.source.operations] == [SyndromeExtractionOp.name]
+    assert extraction.case_tags == tuple(CaseTag(str(qubit), fixes=(qubit, pauli)) for qubit in range(3))
     assert not any(rule.kind == "gate" and not rule.target.operations for rule in step.witness.rules)
     assert claims[extraction.id] == 2
 
@@ -152,15 +155,13 @@ def test_a_case_that_does_not_fix_its_tagged_error_is_refuted(tags, refuted, mon
 
     def mistagged(self, source, group, context):
         (claim,) = claims(self, source, group, context)
-        _extract, select = claim.target_operations
-        fixes = dict(select.fixes.data)
+        fixes = {tag.label: tag.fixes for tag in claim.case_tags}
         for label, tag in tags.items():
             if tag is None:
                 del fixes[label]
             else:
-                fixes[label] = FixesAttr(*tag)
-        select.properties["fixes"] = DictionaryAttr(fixes)
-        return [claim]
+                fixes[label] = tag
+        return [replace(claim, case_tags=tuple(CaseTag(label, fixes=tag) for label, tag in fixes.items()))]
 
     monkeypatch.setattr(StabilizerChecks, "claims", mistagged)
     report = verify(lower_rep3_bit(inject_syndrome_extraction(compile_qasm(_ONE)), CallbackRegistry()))

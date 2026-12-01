@@ -6,7 +6,7 @@ import logging
 
 import stim
 
-from qstack.runtime.qpu import GateApplication
+from qstack.runtime.qpu import GateApplication, PreparationApplication
 
 logger = logging.getLogger("qstack")
 
@@ -79,3 +79,6 @@ class StimQPU:
             self._sim.cz(*qubits)
         else:
             raise RuntimeError(f"StimQPU does not support gate {gate.op.name}")
+
+    def prepare(self, preparation: PreparationApplication) -> None:
+        raise RuntimeError(f"StimQPU does not support preparation {preparation.op.name}")

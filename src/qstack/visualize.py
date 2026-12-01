@@ -371,15 +371,11 @@ def _operation_label(op) -> str:
         reference = op.callee.root_reference.data
         label = f"{label} @{reference}"
     if op.name == "qstack.select":
-        tags = {} if op.fixes is None else op.fixes.data
-        cases = ", ".join(
-            f"{case}{f' {tags[case]}' if case in tags else ''}: @{target.root_reference.data}"
-            for case, target in op.cases.data.items()
-        )
+        cases = ", ".join(f"{case}: @{target.root_reference.data}" for case, target in op.cases.data.items())
         label = f"{label}<br/>{{{cases}}}"
     properties = []
     for name, attribute in op.properties.items():
-        if name in {"callee", "cases", "fixes", "operand_segment_sizes"}:
+        if name in {"callee", "cases", "operand_segment_sizes"}:
             continue
         value = _property_value(attribute)
         if value is not None:

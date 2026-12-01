@@ -10,7 +10,7 @@ import numpy as np
 from xdsl.dialects.builtin import FloatAttr, IntegerAttr
 from xdsl.ir import Operation
 
-from qstack.dialect.core import UnitaryGateOp
+from qstack.dialect.core import PreparationOp, UnitaryGateOp
 from qstack.encoding import Encoding
 
 
@@ -46,7 +46,11 @@ class Edge:
 
 @dataclass(frozen=True)
 class Gate:
-    """A gate on ordered circuit wires, including its matrix semantics."""
+    """A gate on ordered circuit wires, including its matrix semantics.
+
+    In a rule pattern, a preparation is recorded the same way: its matrix is
+    its state, a single column, since it maps no qubits to fresh ones.
+    """
 
     name: str
     wires: tuple[int, ...]
@@ -56,7 +60,7 @@ class Gate:
 
     @classmethod
     def from_op(cls, op: Operation, wires: tuple[int, ...]) -> Gate:
-        if not isinstance(op, UnitaryGateOp):
+        if not isinstance(op, (UnitaryGateOp, PreparationOp)):
             raise TypeError(f"{op.name} has no unitary semantics")
         parameters: list[tuple[str, float]] = []
         for name, value in sorted(op.properties.items()):
@@ -64,9 +68,13 @@ class Gate:
                 parameters.append((name, float(value.value.data)))
             elif isinstance(value, IntegerAttr):
                 parameters.append((name, float(value.value.data)))
-            else:
+            elif not isinstance(op, PreparationOp) or isinstance(op, UnitaryGateOp):
+                # A preparation's other properties say what it prepares; its state carries the semantics.
                 raise TypeError(f"unsupported gate parameter {name} on {op.name}")
-        matrix = np.asarray(op.unitary(), dtype=complex)
+        if isinstance(op, UnitaryGateOp):
+            matrix = np.asarray(op.unitary(), dtype=complex)
+        else:
+            matrix = np.asarray(op.state(), dtype=complex).reshape(-1, 1)
         return cls(
             op.name,
             wires,
@@ -150,24 +158,60 @@ class Pattern:
 
 
 @dataclass(frozen=True)
+class CaseTag:
+    """What one case of a rule's ``select`` assumes about its branch.
+
+    A tag is something the compiler tells the verifier about one rewrite, so
+    it lives on the rule, never in the IR.  ``fixes`` is ``(qubit, pauli)``:
+    the Pauli error happened on that case argument immediately before the
+    case.  ``outcomes`` pairs bits of the select, by position, with the value
+    each has on the branch.  A case with no tag is a default: it covers the
+    branches no other case claims.  A tag never says what the selector does.
+    """
+
+    label: str
+    fixes: tuple[int, str] | None = None
+    outcomes: tuple[tuple[int, int], ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> CaseTag:
+        fixes = data.get("fixes")
+        return cls(
+            str(data["label"]),
+            None if fixes is None else (int(fixes[0]), str(fixes[1])),
+            tuple((int(bit), int(value)) for bit, value in data.get("outcomes", ())),
+        )
+
+
+RuleKind = Literal[
+    "identity",
+    "identity_insertion",
+    "gate",
+    "inline",
+    "allocation",
+    "measurement",
+    "preparation",
+    "widening",
+    "fixup",
+    "unsupported",
+]
+"""The kinds of rule.  A pass names the kind each replacement applies, and the verifier checks the rule by it."""
+
+
+@dataclass(frozen=True)
 class Rule:
-    """A reusable rewrite with the source and target patterns it relates."""
+    """A reusable rewrite with the source and target patterns it relates.
+
+    ``case_tags`` tag the cases of the select in the target pattern; only a
+    fixup has them.
+    """
 
     id: str
     source: Pattern
     target: Pattern
-    kind: Literal[
-        "identity",
-        "identity_insertion",
-        "gate",
-        "inline",
-        "allocation",
-        "measurement",
-        "widening",
-        "fixup",
-        "unsupported",
-    ]
+    kind: RuleKind
     callee: str | None = None
+    case_tags: tuple[CaseTag, ...] = ()
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Rule:
@@ -177,6 +221,7 @@ class Rule:
             Pattern.from_dict(data["target"]),
             data["kind"],
             None if data.get("callee") is None else str(data["callee"]),
+            tuple(CaseTag.from_dict(item) for item in data.get("case_tags", ())),
         )
 
 
@@ -192,16 +237,38 @@ class CircuitRule:
 
 @dataclass(frozen=True)
 class Measurement:
+    """A Z measurement of ``wire``; with an ``outcome``, only the branch where it gives that value."""
+
     wire: int
+    outcome: int | None = None
+
+
+@dataclass(frozen=True)
+class Preparation:
+    """Fresh ``wires`` prepared in ``state``, a vector in standard wire order."""
+
+    name: str
+    wires: tuple[int, ...]
+    state: tuple[tuple[float, float], ...]
 
 
 @dataclass(frozen=True)
 class Correction:
-    """A gate-only case kernel and, if tagged, the ``(qubit, pauli)`` error it fixes."""
+    """A gate-only case kernel and what its tag assumes about its branch.
+
+    ``fixes`` is the ``(qubit, pauli)`` error the case undoes, and
+    ``outcomes`` the values of select bits on its branch.  A case with
+    neither is a default.
+    """
 
     kernel: str
     circuit: Circuit
     fixes: tuple[int, str] | None = None
+    outcomes: tuple[tuple[int, int], ...] = ()
+
+    @property
+    def is_default(self) -> bool:
+        return self.fixes is None and not self.outcomes
 
 
 @dataclass(frozen=True)
@@ -219,11 +286,11 @@ class Instrument:
     """A physical circuit with allocated wires and ordered measurements.
 
     A projected fixup may contain one :class:`Selection`; what a backend
-    receives contains only gates and measurements.
+    receives contains only gates, preparations and measurements.
     """
 
     width: int
-    operations: tuple[Gate | Measurement | Selection, ...]
+    operations: tuple[Gate | Preparation | Measurement | Selection, ...]
     outputs: tuple[int, ...]
 
 
@@ -235,11 +302,17 @@ class DecoderUse:
 
 @dataclass(frozen=True)
 class InstrumentRule:
+    """A rule whose target allocates, prepares or measures, as a backend receives it.
+
+    ``source`` is the logical circuit of a fixup, and the state a preparation
+    rule's target must prepare on its outputs.
+    """
+
     id: str
-    kind: Literal["allocation", "measurement", "fixup"]
+    kind: Literal["allocation", "measurement", "preparation", "fixup"]
     target: Instrument
     encoding: Encoding
-    source: Circuit | None = None
+    source: Circuit | Preparation | None = None
     decoder: DecoderUse | None = None
     helpers: tuple[str, ...] = ()
 

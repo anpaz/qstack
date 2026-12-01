@@ -1,7 +1,9 @@
 """Lower Clifford kernels into the seven-qubit Steane representation.
 
 Each source qubit becomes an ordered group of seven target qubits.  Fresh
-groups are prepared as encoded logical zero and Clifford gates act transversally.
+groups are prepared as encoded logical zero and Clifford gates act transversally;
+logical S is S then Z on every qubit.  A preparation, such as a magic state,
+becomes a ``qec.factory`` for a later pass to implement.
 Each logical syndrome extraction measures the Z checks and then the X checks,
 applying the correction each syndrome selects.  Measurement produces seven
 physical bits and returns one decoded logical bit.
@@ -23,7 +25,7 @@ from xdsl.dialects.builtin import ModuleOp
 from qstack.compilation import CompilationResult
 from xdsl.ir import SSAValue
 
-from qstack.dialect.cliffords import CxOp, HOp, XOp, ZOp
+from qstack.dialect.cliffords import CxOp, HOp, SOp, XOp, ZOp
 from qstack.dialect.core import DecodeOp, DecoderOp, MeasureOp
 from qstack.encoding import Encoding
 from qstack.passes.base import (
@@ -54,6 +56,11 @@ _STEANE_ENCODING = Encoding(
     "+" + "Z" * _WIDTH,
 )
 _SYNDROME_TABLE = syndrome_table(_STABILIZER_SUPPORTS, _WIDTH)
+
+# The encoding circuit for logical zero: put the generator qubits in
+# superposition, then fan each one into the positions its codeword row selects.
+ZERO_GENERATORS = (4, 5, 6)
+ZERO_FANOUT = ((4, 0), (4, 1), (4, 3), (5, 0), (5, 2), (5, 3), (6, 1), (6, 2), (6, 3))
 
 
 class SteaneLoweringError(PassError):
@@ -102,7 +109,8 @@ class SteaneLowering(StabilizerCodePass):
     """Realize each source qubit as a seven-qubit Steane group.
 
     The pass prepares encoded zero at each allocation, applies the
-    supported logical Cliffords transversally, and lowers each logical
+    supported logical Cliffords transversally, widens each preparation into
+    the encoded state it must prepare, and lowers each logical
     syndrome extraction to measurement and correction. Logical measurement measures every
     qubit in the group and invokes the generated decoder.
     """
@@ -126,6 +134,7 @@ class SteaneLowering(StabilizerCodePass):
             HOp: self._lower_one_qubit,
             XOp: self._lower_one_qubit,
             ZOp: self._lower_one_qubit,
+            SOp: self._lower_s,
             CxOp: self._lower_cx,
         }
 
@@ -145,6 +154,26 @@ class SteaneLowering(StabilizerCodePass):
             gate.location = source.location
             operations.append(gate)
             transformed.append(gate.result)
+        operations[-1].attributes.update(source.attributes)
+        return operations, (QubitGroup(tuple(transformed)),)
+
+    def _lower_s(self, source, operands, context):
+        """Apply logical S as S then Z on every qubit of the group.
+
+        S on every qubit acts as S† on the code: logical one is a sum of words of
+        weight 3 and 7, which pick up a phase of -i.  Z on every qubit is logical
+        Z, and Z S† = S.
+        """
+        operations = []
+        transformed = []
+        group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
+        for value in group.qubits:
+            phase = SOp(value)
+            flip = ZOp(phase.result)
+            for gate in (phase, flip):
+                gate.location = source.location
+            operations.extend((phase, flip))
+            transformed.append(flip.result)
         operations[-1].attributes.update(source.attributes)
         return operations, (QubitGroup(tuple(transformed)),)
 
@@ -202,23 +231,13 @@ def _prepare_zero(
     current = list(values)
 
     # Put the three generator qubits into an equal superposition.
-    for index in (4, 5, 6):
+    for index in ZERO_GENERATORS:
         gate = HOp(current[index])
         operations.append(gate)
         current[index] = gate.result
 
     # Fan each generator bit into the positions selected by its codeword row.
-    for control, target in (
-        (4, 0),
-        (4, 1),
-        (4, 3),
-        (5, 0),
-        (5, 2),
-        (5, 3),
-        (6, 1),
-        (6, 2),
-        (6, 3),
-    ):
+    for control, target in ZERO_FANOUT:
         gate = CxOp(current[control], current[target])
         operations.append(gate)
         current[control], current[target] = gate.control_out, gate.target_out

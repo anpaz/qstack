@@ -531,11 +531,13 @@ def test_graph_patterns_ignore_independent_gate_order():
     source, target = module(False), module(True)
     old, new = next(iter(source.body.ops)), next(iter(target.body.ops))
     so, to = tuple(old.body.block.ops), tuple(new.body.block.ops)
-    records = [Replacement((a,), (b,), (), ((a.result, b.result),)) for a, b in zip(so[:2], to[:2])]
+    records = [Replacement((a,), (b,), (), ((a.result, b.result),), kind="identity") for a, b in zip(so[:2], to[:2])]
     fresh = tuple((a.result, b.result) for a, b in zip(so[:2], to[:2]))
-    records.append(Replacement(so[2:4], to[2:4], fresh, ((so[2].result, to[3].result), (so[3].result, to[2].result))))
+    outputs = ((so[2].result, to[3].result), (so[3].result, to[2].result))
+    records.append(Replacement(so[2:4], to[2:4], fresh, outputs, kind="gate"))
     for a, b in zip(so[4:], to[4:]):
-        records.append(Replacement((a,), (b,), tuple(zip(a.operands, b.operands)), tuple(zip(a.results, b.results))))
+        boundary = tuple(zip(a.operands, b.operands)), tuple(zip(a.results, b.results))
+        records.append(Replacement((a,), (b,), *boundary, kind="identity"))
     witness = witness_from_replacements(source, target, {"main": records}, encoding=Encoding.identity())
     rule = next(rule for rule in witness.rules if rule.kind == "gate")
     assert rule.source == rule.target

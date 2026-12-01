@@ -4,13 +4,11 @@ from __future__ import annotations
 
 from io import StringIO
 
-import pytest
 from xdsl.context import Context
 from xdsl.dialects.builtin import Builtin, ModuleOp, SymbolRefAttr
 from xdsl.ir import Block, Region
 from xdsl.parser import Parser
 from xdsl.printer import Printer
-from xdsl.utils.exceptions import VerifyException
 
 from qstack.dialect.atoms import Atoms, CzOp as AtomsCzOp, RzOp as AtomsRzOp, SxOp
 from qstack.dialect.cliffords import Cliffords, CxOp, CzOp, HOp, SOp, XOp, YOp, ZOp
@@ -20,7 +18,6 @@ from qstack.dialect.core import (
     CallOp,
     DecodeOp,
     DecoderOp,
-    FixesAttr,
     KernelOp,
     MeasureOp,
     QStack,
@@ -177,7 +174,7 @@ def test_core_symbols_and_control_ops_use_compact_syntax_and_roundtrip() -> None
     assert cloned_main.declared_result_types == (BitType(),)
 
 
-def _tagged_select(fixes: dict[str, object]) -> tuple[ModuleOp, SelectOp]:
+def test_a_select_prints_its_case_map_with_bare_or_quoted_labels() -> None:
     def case(name: str) -> KernelOp:
         block = Block(arg_types=[QubitType()] * 2)
         block.add_op(ReturnOp(operands=list(block.args)))
@@ -194,41 +191,20 @@ def _tagged_select(fixes: dict[str, object]) -> tuple[ModuleOp, SelectOp]:
         cases={"none": SymbolRefAttr("keep"), "0": SymbolRefAttr("fix")},
         case_arguments=[qubits[1].result, qubits[2].result],
         result_types=[QubitType()] * 2,
-        fixes=fixes,
     )
     block.add_op(select)
     measured = [MeasureOp(operand=result) for result in select.results]
     block.add_ops(measured)
     block.add_op(ReturnOp(operands=[op.result for op in measured]))
     main = KernelOp("main", input_types=[], result_types=[BitType()] * 2, region=Region([block]))
-    return ModuleOp([SelectorOp("pick", 1), case("keep"), case("fix"), main]), select
+    module = ModuleOp([SelectorOp("pick", 1), case("keep"), case("fix"), main])
 
-
-def test_a_select_case_carries_its_tag_on_its_label() -> None:
-    untagged, _ = _tagged_select({})
-    assert '{none = @keep, "0" = @fix}' in _print(untagged)
-
-    module, _ = _tagged_select({"0": FixesAttr(1, "X")})
+    # What a case is for is a tag on the claim's rule, so the IR has none.
     text = _print(module)
-    assert '{none = @keep, "0" #qstack.fixes<1, X> = @fix}' in text
+    assert '{none = @keep, "0" = @fix}' in text
     reparsed = _parse(text)
     validate_module(reparsed)
     assert _print(reparsed) == text
-    (select,) = (op for op in reparsed.walk() if isinstance(op, SelectOp))
-    assert dict(select.cases.data) == {"none": SymbolRefAttr("keep"), "0": SymbolRefAttr("fix")}
-    assert dict(select.fixes.data) == {"0": FixesAttr(1, "X")}
-
-
-@pytest.mark.parametrize(
-    ("fixes", "message"),
-    [
-        ({"1": FixesAttr(0, "X")}, "not one of its cases"),
-        ({"0": SymbolRefAttr("fix")}, "not qstack.fixes"),
-        ({"0": FixesAttr(2, "X")}, "fixes argument 2, which is not a qubit"),
-    ],
-    ids=["unknown-case", "not-a-tag", "out-of-range"],
-)
-def test_a_select_tag_names_one_of_its_cases_and_qubit_arguments(fixes, message) -> None:
-    _, select = _tagged_select(fixes)
-    with pytest.raises(VerifyException, match=message):
-        select.verify()
+    (parsed,) = (op for op in reparsed.walk() if isinstance(op, SelectOp))
+    assert dict(parsed.cases.data) == {"none": SymbolRefAttr("keep"), "0": SymbolRefAttr("fix")}
+    assert set(parsed.properties) == {"callee", "cases", "operandSegmentSizes"}

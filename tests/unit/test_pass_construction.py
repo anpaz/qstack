@@ -292,6 +292,7 @@ def test_body_override_can_return_one_replacement_for_the_entire_body() -> None:
                     target_operations=tuple(op for r in individual for op in r.target_operations),
                     inputs=inputs,
                     outputs=(),  # The return operation is inside this fragment.
+                    kind="unsupported",
                 )
             ]
 

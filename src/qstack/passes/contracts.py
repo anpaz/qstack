@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TypeAlias
 
 from xdsl.ir import Attribute, Operation, SSAValue
 
 from qstack.dialect import QubitType
-
+from qstack.verification.model import CaseTag, RuleKind
 
 # An SSA handle whose qstack IR type is ``!qstack.qubit``.
 Qubit: TypeAlias = SSAValue[QubitType]
@@ -69,12 +69,21 @@ class Replacement:
     An insertion has no source operations. Its boundaries name the same live
     source qubits in order, with target outputs becoming their new representations.
 
-    These records describe construction only.  They retain the two regions
-    and boundary correspondence needed for future claims, without asserting
-    semantic equivalence.
+    A target that selects a case may tag the cases in ``case_tags``: for
+    each tagged label, the error it undoes or the select bits it assumes.  A
+    tag describes this one rewrite, so it goes to the witness's rule, never
+    into the IR.  An untagged case is a default.
+
+    ``kind`` names the rule the replacement applies, such as ``gate`` for a
+    cancelled ``H;H`` or ``fixup`` for a T injection.  The pass states it
+    because the pass knows what it built.  The record asserts nothing the
+    verifier trusts: each rule is checked by its kind, so a wrong kind is
+    refuted, never accepted.
     """
 
     source_operations: tuple[Operation, ...]
     target_operations: tuple[Operation, ...]
     inputs: tuple[tuple[SSAValue, SSAValue | QubitGroup], ...]
     outputs: tuple[tuple[SSAValue, SSAValue | QubitGroup], ...]
+    case_tags: tuple[CaseTag, ...] = ()
+    kind: RuleKind = field(kw_only=True)

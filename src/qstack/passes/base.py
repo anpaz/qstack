@@ -19,10 +19,12 @@ from qstack.dialect.core import (
     DecoderOp,
     KernelOp,
     MeasureOp,
+    PreparationOp,
     ReturnOp,
     SelectOp,
     SelectorOp,
 )
+from qstack.dialect.qec import FactoryOp
 
 from .checks import (
     PassStructureError,
@@ -33,6 +35,7 @@ from .checks import (
 from qstack.passes.contracts import KernelSignature, Qubit, QubitGroup, Replacement
 from qstack.validation import PASS_HISTORY_ATTR, validate_module
 from qstack.verification.builder import witness_from_replacements
+from qstack.verification.model import RuleKind
 
 
 class PassError(Exception):
@@ -71,10 +74,13 @@ class LoweringContext:
         return len(self.history) + 1
 
 
-Handler: TypeAlias = Callable[
-    [Operation, tuple[SSAValue | QubitGroup, ...], LoweringContext],
-    tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]],
-]
+Lowered: TypeAlias = (
+    tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]
+    | tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup], RuleKind]
+)
+"""Target operations and outputs, and optionally the kind of rule they apply."""
+
+Handler: TypeAlias = Callable[[Operation, tuple[SSAValue | QubitGroup, ...], LoweringContext], Lowered]
 
 
 def copy_operation_metadata(source: Operation, target: Operation) -> None:
@@ -95,6 +101,13 @@ class LoweringPass:
     :meth:`lower_body`.  Operation handlers return target operations and outputs;
     the default body hook supplies their source regions and boundary mappings.
     It never mutates or reuses operations from the source module.
+
+    Each replacement names the rule it applies.  A handler's lowering is a
+    ``gate`` rule unless the handler returns another kind as a third element.
+    The built-in lowerings name their own: a copy is ``identity``, and under
+    an encoding an allocation, a measurement and a preparation are
+    ``allocation``, ``measurement`` and ``widening``, and a call, select or
+    return with qubit ports is ``widening``.
     """
 
     preserve_unhandled_operations = True
@@ -259,8 +272,8 @@ class LoweringPass:
         replacements = []
         for source in operations:
             operands = tuple(value_map[value] for value in source.operands)
-            target_operations, outputs = self.lower_operation(source, operands, context)
-            replacement = self.create_replacement(source, operands, target_operations, outputs, context)
+            target_operations, outputs, kind = self.lower_operation(source, operands, context)
+            replacement = self.create_replacement(source, operands, target_operations, outputs, context, kind=kind)
             replacements.append(replacement)
             value_map.update(replacement.outputs)
         return replacements
@@ -272,21 +285,25 @@ class LoweringPass:
         target_operations: Sequence[Operation],
         outputs: Sequence[SSAValue | QubitGroup],
         context: LoweringContext,
+        *,
+        kind: RuleKind,
     ) -> Replacement:
         """Record one source operation and its lowering as a replacement.
 
         ``operands`` are the mapped operands the lowering received, and
-        ``target_operations`` and ``outputs`` are what ``lower_operation``
-        returned for them.  The outputs must match the source results in
-        number and in the shape the encoding gives them.  The record is
-        detached: the caller adds its outputs to its value map before the next
-        operation, and the kernel driver attaches it after checking.
+        ``target_operations``, ``outputs`` and ``kind`` are what
+        ``lower_operation`` returned for them.  The outputs must match the
+        source results in number and in the shape the encoding gives them.
+        The record is detached: the caller adds its outputs to its value map
+        before the next operation, and the kernel driver attaches it after
+        checking.
         """
         return Replacement(
             source_operations=(source,),
             target_operations=tuple(target_operations),
             inputs=tuple(dict(zip(source.operands, operands, strict=True)).items()),
             outputs=self._pair_values(source.results, outputs, context),
+            kind=kind,
         )
 
     def _check(
@@ -366,28 +383,36 @@ class LoweringPass:
         source: Operation,
         mapped_operands: tuple[SSAValue | QubitGroup, ...],
         context: LoweringContext,
-    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]:
-        """Dispatch one source operation and return target operations and outputs.
+    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup], RuleKind]:
+        """Dispatch one source operation and return target operations, outputs and rule kind.
 
         Outputs follow source result order and may forward mapped inputs even
-        when no target operation is needed.  The caller passes the result to
-        ``create_replacement`` to record it as a Replacement.
+        when no target operation is needed.  A lowering that returns no kind
+        gets the default of its path, as the class docstring lists.  The caller
+        passes the result to ``create_replacement`` to record it as a
+        Replacement.
         """
+        encoded = not self.encoding.is_identity
         handler = self.operation_handlers().get(type(source))
         if handler is not None:
-            return handler(source, mapped_operands, context)
+            return _with_kind(handler(source, mapped_operands, context), "gate")
         if isinstance(source, AllocOp):
-            return self.lower_alloc(source, mapped_operands, context)
+            return _with_kind(
+                self.lower_alloc(source, mapped_operands, context), "allocation" if encoded else "identity"
+            )
         if isinstance(source, MeasureOp):
-            return self.lower_measure(source, mapped_operands, context)
+            lowered = self.lower_measure(source, mapped_operands, context)
+            return _with_kind(lowered, "measurement" if encoded else "identity")
         if isinstance(source, DecodeOp):
-            return self.lower_decode(source, mapped_operands, context)
-        if isinstance(source, CallOp):
-            return self.lower_call(source, mapped_operands, context)
-        if isinstance(source, SelectOp):
-            return self.lower_select(source, mapped_operands, context)
-        if isinstance(source, ReturnOp):
-            return self.lower_return(source, mapped_operands, context)
+            return _with_kind(self.lower_decode(source, mapped_operands, context), "identity")
+        if isinstance(source, (CallOp, SelectOp, ReturnOp)):
+            lower = {CallOp: self.lower_call, SelectOp: self.lower_select, ReturnOp: self.lower_return}[type(source)]
+            # Only qubit ports widen; a callee's new callbacks leave the operation as it is.
+            ports = (*source.operands, *source.results)
+            widens = encoded and any(isinstance(value.type, QubitType) for value in ports)
+            return _with_kind(lower(source, mapped_operands, context), "widening" if widens else "identity")
+        if isinstance(source, PreparationOp) and encoded:
+            return _with_kind(self.lower_preparation(source, mapped_operands, context), "widening")
         if self.preserve_unhandled_operations:
             return self.preserve_operation(source, mapped_operands, context)
         raise self.error(context, f"unsupported operation {source.name!r}")
@@ -397,17 +422,18 @@ class LoweringPass:
         source: Operation,
         mapped_operands: tuple[SSAValue | QubitGroup, ...],
         context: LoweringContext,
-    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]:
-        """Rebuild an otherwise unhandled operation with its mapped operands.
+    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup], RuleKind]:
+        """Rebuild an otherwise unhandled operation with its mapped operands, as an identity rule.
 
         Preservation creates a new operation of the same type with the same
         attributes and properties; it never attaches the source operation to
         the target module.  It is valid only when every operand and result is a
-        scalar SSA value in the target representation.
+        scalar SSA value in the target representation.  A handler may return
+        its result to copy an operation it does not change.
         """
         mapper = {operand: value for operand, value in zip(source.operands, mapped_operands, strict=True)}
         target = source.clone_without_regions(mapper)
-        return [target], tuple(target.results)
+        return [target], tuple(target.results), "identity"
 
     def lower_alloc(
         self,
@@ -431,6 +457,32 @@ class LoweringPass:
         )
         operations, outputs = self.prepare_encoded_zero(fresh, context)
         return [*allocations, *operations], tuple(outputs)
+
+    def lower_preparation(
+        self,
+        source: Operation,
+        mapped_operands: tuple[SSAValue | QubitGroup, ...],
+        context: LoweringContext,
+    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]:
+        """Widen a preparation into its encoded state, for a later pass to implement.
+
+        A code lowering builds logical zero, but not an arbitrary state, so it
+        records the state the preparation must have in the code: a
+        ``qec.factory`` that names the preparation and spells out the
+        encoding.  Each logical result becomes one bundle of physical qubits.
+        """
+        if isinstance(source, FactoryOp):
+            raise self.error(context, f"cannot encode {source.name}: its state is already encoded")
+        if source.properties:
+            raise self.error(context, f"cannot encode {source.name}: only a preparation without properties is encoded")
+        target = FactoryOp(source.name, self.encoding, len(source.results))
+        copy_operation_metadata(source, target)
+        width = self.encoding.physical_qubits
+        bundles = tuple(
+            QubitGroup(tuple(target.results[index * width : (index + 1) * width]))
+            for index in range(len(source.results))
+        )
+        return [target], bundles
 
     def lower_measure(
         self,
@@ -483,16 +535,12 @@ class LoweringPass:
         bits = mapped_operands[:bit_count]
         arguments = mapped_operands[bit_count:]
         result_types = self.encoding.map_types(tuple(result.type for result in source.results))
-        # A tag names one Pauli on one case argument.  An encoding turns that
-        # argument into a code block, so the tag no longer names the error.
-        fixes = source.fixes.data if source.fixes is not None and self.encoding.is_identity else None
         target = SelectOp(
             callee=source.callee,
             bit_operands=bits,
             cases=dict(source.cases.data),
             case_arguments=self._flatten(arguments),
             result_types=result_types,
-            fixes=fixes,
         )
         copy_operation_metadata(source, target)
         return [target], self._group_values(source.results, target.results, context)
@@ -516,6 +564,16 @@ class OptimizationPass(LoweringPass):
     returning explicit source/target regions and their boundary correspondence.
     The identity encoding keeps qubits and bits scalar on both sides.
     """
+
+
+def _with_kind(
+    lowered: Lowered, default: RuleKind
+) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup], RuleKind]:
+    """Give a lowering that names no rule kind the default of its path."""
+    if len(lowered) == 3:
+        return lowered
+    operations, outputs = lowered
+    return operations, outputs, default
 
 
 def require_qubit_group(

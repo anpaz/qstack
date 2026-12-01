@@ -5,7 +5,7 @@ import pytest
 from qstack.compilation import CompilationResult
 from qstack.dialect.core import AllocOp, CallOp, DecoderOp, KernelOp, SelectOp, SelectorOp
 from qstack.passes import inject_syndrome_extraction
-from qstack.passes.steane import lower_steane, steane_decode_bits
+from qstack.passes.steane import SteaneLowering, lower_steane, steane_decode_bits
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
@@ -66,7 +66,7 @@ def test_steane_witness_records_fixups_and_introduced_kernels(tmp_path) -> None:
     assert "introduced kernels do not match the target" in report.detail
 
 
-@pytest.mark.parametrize("gate", ["x q[0];", "h q[0];", "z q[0];", "cx q[0],q[1];"])
+@pytest.mark.parametrize("gate", ["x q[0];", "h q[0];", "z q[0];", "s q[0];", "cx q[0],q[1];"])
 def test_steane_verifies_every_correction_case(tmp_path, gate):
     if not any(backend.name == "pauliverse" for backend in installed_rule_backends()):
         pytest.skip("install ./verifiers/pauliverse")
@@ -108,6 +108,28 @@ qubit[2] q; bit[2] c;
     assert all(bits.count("1") % 2 == bit for bits, bit in decoder.outcomes.items())
     report.save(tmp_path / "report.json")
     assert VerificationReport.load(tmp_path / "report.json") == report
+
+
+def test_steane_s_is_logical_s() -> None:
+    # S S = Z and H Z H = X, so the program always measures 1.
+    source = lower(parse("""QSTACKQASM 0.1;
+include "qstack/cliffords.inc";
+qubit[1] q; bit[1] c; h q[0]; s q[0]; s q[0]; h q[0]; measure q[0] -> c[0];"""))
+    registry = CallbackRegistry()
+    step = lower_steane(source, registry)
+    assert {tuple(Machine(num_qubits=7, registry=registry).single_shot(step)) for _ in range(10)} == {(1,)}
+
+
+def test_steane_refutes_s_on_each_qubit_alone(monkeypatch) -> None:
+    if not any(backend.name == "pauliverse" for backend in installed_rule_backends()):
+        pytest.skip("install ./verifiers/pauliverse")
+    # S on every qubit is S-dagger on the code.
+    monkeypatch.setattr(SteaneLowering, "_lower_s", SteaneLowering._lower_one_qubit)
+    source = lower(parse("""QSTACKQASM 0.1;
+include "qstack/cliffords.inc";
+qubit[1] q; bit[1] c; s q[0]; measure q[0] -> c[0];"""))
+    report = verify(lower_steane(source, CallbackRegistry()))
+    assert report.status == "REFUTED"
 
 
 def test_steane_decoder_corrects_one_bit_fault() -> None:

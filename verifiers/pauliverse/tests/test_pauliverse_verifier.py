@@ -98,3 +98,27 @@ def test_fixup_declines_a_select():
     verdict = verify_rule(fixup([select], fair_ancilla=False))
     assert verdict["status"] == "UNSUPPORTED"
     assert verdict["detail"] == "instrument operations must be gates or measurements"
+
+
+def test_fixup_checks_only_the_branch_a_fixed_outcome_keeps():
+    def fixed(case, outcome, *, fair_ancilla=True):
+        rule = fixup(case, fair_ancilla=fair_ancilla)
+        operations = rule["target"]["operations"]
+        operations[operations.index({"wire": 1})] = {"wire": 1, "outcome": outcome}
+        return verify_rule(rule)["status"]
+
+    # The fair ancilla's random outcome is steered to the fixed value without branching.
+    assert fixed([], 0) == "VERIFIED"
+    assert fixed([gate("x", 0)], 1) == "VERIFIED"
+    assert fixed([], 1) == "REFUTED"
+    # An ancilla in |0> never gives 1, so that branch imposes nothing.
+    assert fixed([gate("x", 0)], 1, fair_ancilla=False) == "VERIFIED"
+
+
+def test_fixup_declines_a_preparation():
+    rule = fixup([], fair_ancilla=False)
+    state = [(2**-0.5, 0.0), (0.5, 0.5)]
+    rule["target"]["operations"].insert(0, dict(name="magic.t_state", wires=[1], state=state))
+    verdict = verify_rule(rule)
+    assert verdict["status"] == "UNSUPPORTED"
+    assert "stabilizer formalism" in verdict["detail"]

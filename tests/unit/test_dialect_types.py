@@ -2,7 +2,6 @@
 
 from io import StringIO
 
-import pytest
 from xdsl.context import Context
 from xdsl.dialects.builtin import Builtin, ModuleOp
 from xdsl.parser import Parser
@@ -50,16 +49,3 @@ def test_qubit_and_bit_are_distinct_types() -> None:
     assert QubitType() != BitType()
     assert QubitType() == QubitType()
     assert BitType() == BitType()
-
-
-def test_fixes_tag_round_trips_and_names_one_pauli_on_one_qubit() -> None:
-    from qstack.dialect.core import FixesAttr
-
-    ctx = _ctx()
-    tag = FixesAttr(2, "Z")
-    assert str(tag) == "#qstack.fixes<2, Z>"
-    assert Parser(ctx, str(tag)).parse_attribute() == tag
-    with pytest.raises(Exception, match="not X, Y or Z"):
-        Parser(ctx, "#qstack.fixes<0, W>").parse_attribute()
-    with pytest.raises(Exception, match="Expected integer literal"):
-        Parser(ctx, "#qstack.fixes<-1, X>").parse_attribute()

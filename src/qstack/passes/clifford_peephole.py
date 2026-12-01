@@ -97,6 +97,7 @@ class CliffordPeepholeOptimization(OptimizationPass):
                         target_operations=target_operations,
                         inputs=((first.operands[0], incoming),),
                         outputs=((second.results[0], output),),
+                        kind="gate",
                     )
                     replacements.append(replacement)
                     value_map.update(replacement.outputs)
@@ -105,8 +106,8 @@ class CliffordPeepholeOptimization(OptimizationPass):
 
             # Unmatched operations still get explicit preservation records.
             operands = tuple(value_map[value] for value in first.operands)
-            target_operations, outputs = self.lower_operation(first, operands, context)
-            replacement = self.create_replacement(first, operands, target_operations, outputs, context)
+            target_operations, outputs, kind = self.lower_operation(first, operands, context)
+            replacement = self.create_replacement(first, operands, target_operations, outputs, context, kind=kind)
             replacements.append(replacement)
             value_map.update(replacement.outputs)
             index += 1

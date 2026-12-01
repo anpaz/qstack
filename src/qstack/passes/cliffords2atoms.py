@@ -11,6 +11,8 @@ from qstack.compilation import CompilationResult
 from qstack.dialect.atoms import CzOp as AtomsCzOp
 from qstack.dialect.atoms import RzOp, SxOp
 from qstack.dialect.cliffords import CxOp, CzOp, HOp, SOp, XOp, YOp, ZOp
+from qstack.dialect.core import AllocOp
+from qstack.dialect.magic import TStateOp
 from qstack.passes.base import LoweringPass, copy_operation_metadata
 
 
@@ -28,6 +30,7 @@ class CliffordsToAtomsLowering(LoweringPass):
             HOp: self._lower_h,
             CzOp: self._lower_cz,
             CxOp: self._lower_cx,
+            TStateOp: self._lower_t_state,
         }
 
     @staticmethod
@@ -43,6 +46,18 @@ class CliffordsToAtomsLowering(LoweringPass):
             target.location = source.location
         operations[-1].attributes.update(source.attributes)
         return operations, tuple(outputs)
+
+    def _lower_t_state(self, source, operands, context):
+        """Prepare ``T|+>`` on a fresh qubit, up to a global phase, as a preparation rule.
+
+        ``sx`` takes ``|0>`` to the -Y axis of the Bloch sphere, and ``rz(3π/4)`` turns it to ``T|+>``.
+        """
+        allocation = AllocOp()
+        sx = SxOp(allocation.result)
+        rz = RzOp(sx.result, 3 * math.pi / 4)
+        rz.result.name_hint = source.result.name_hint
+        operations, outputs = self._finish(source, [allocation, sx, rz], rz.result)
+        return operations, outputs, "preparation"
 
     def _lower_x(self, source, operands, context):
         first = SxOp(operands[0])

@@ -5,3 +5,4 @@ build/
 dist/
 .venv*/
 examples/docket.html
+.DS_Store

@@ -32,13 +32,15 @@ class InjectSyndromeExtraction(LoweringPass):
             before = value_map[value]
             op = SyndromeExtractionOp(before)
             op.location = location
-            replacements.append(Replacement((), (op,), ((value, before),), ((value, op.result),)))
+            replacements.append(
+                Replacement((), (op,), ((value, before),), ((value, op.result),), kind="identity_insertion")
+            )
             value_map[value] = op.result
 
         for source in operations:
             operands = tuple(value_map[value] for value in source.operands)
-            target_operations, outputs = self.lower_operation(source, operands, context)
-            replacement = self.create_replacement(source, operands, target_operations, outputs, context)
+            target_operations, outputs, kind = self.lower_operation(source, operands, context)
+            replacement = self.create_replacement(source, operands, target_operations, outputs, context, kind=kind)
             replacements.append(replacement)
             value_map.update(replacement.outputs)
             if isinstance(source, (AllocOp, UnitaryGateOp)) and not isinstance(source, SyndromeExtractionOp):

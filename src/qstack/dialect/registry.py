@@ -8,15 +8,16 @@ from xdsl.irdl import IRDLOperation
 from qstack.dialect.atoms import Atoms
 from qstack.dialect.cliffords import Cliffords
 from qstack.dialect.h2 import H2
+from qstack.dialect.magic import Magic
 from qstack.dialect.qec import QEC
 from qstack.dialect.toy import Toy
-
 
 _DIALECTS: dict[str, Dialect] = {
     Atoms.name: Atoms,
     Toy.name: Toy,
     Cliffords.name: Cliffords,
     H2.name: H2,
+    Magic.name: Magic,
     QEC.name: QEC,
 }
 
@@ -44,6 +45,5 @@ def get_isa_op(isa_name: str, gate_name: str) -> type[IRDLOperation]:
         if op_type.name == op_name:
             return op_type
     raise ValueError(
-        f"include declares gate {gate_name!r} for ISA {isa_name!r}, "
-        f"but IR op {op_name!r} was not found"
+        f"include declares gate {gate_name!r} for ISA {isa_name!r}, " f"but IR op {op_name!r} was not found"
     )

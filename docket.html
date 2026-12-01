@@ -1,0 +1,868 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Docket: qstack-step-u07gqx9b.json</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f5f7f9, #14191e);
+    --surface: light-dark(#fff, #1d252e);
+    --ink: light-dark(#172534, #edf3f7);
+    --muted: light-dark(#526171, #a9b8c5);
+    --border: light-dark(#d8e0e8, #3a4956);
+    --accent: light-dark(#075c83, #8bd6ef);
+    --selected: light-dark(#e8f4fa, #263d4c);
+    --pass: light-dark(#246143, #90e0b2);
+    --fail: light-dark(#a12b39, #ffadba);
+    --skip: light-dark(#80510a, #f3c080);
+    --qubit: light-dark(#286586, #80c6eb);
+    --bit: light-dark(#69529a, #c5afea);
+    font: 15px/1.55 system-ui, sans-serif;
+    background: var(--page);
+    color: var(--ink);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 1440px; padding: clamp(14px, 3vw, 42px); }
+  header { border-bottom: 1px solid var(--border); margin-bottom: 22px; padding-bottom: 18px; }
+  header p, .panel-heading + p { margin: 4px 0 0; }
+  h1, h2, h3, p { overflow-wrap: anywhere; }
+  h1, h2, h3 { margin: 0; line-height: 1.25; }
+  h1 { font-size: 1.9rem; }
+  h2 { font-size: 1.3rem; }
+  h3 { font-size: 1rem; }
+  a { color: var(--accent); }
+  code { overflow-wrap: anywhere; }
+  .layout { display: grid; grid-template-columns: minmax(225px, 295px) minmax(0, 1fr); gap: 20px; }
+  .sidebar, .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .sidebar { align-self: start; padding: 14px; }
+  .sidebar > details + details { margin-top: 12px; }
+  .sidebar > details > summary { font-size: 0.95rem; font-weight: 650; padding: 5px; cursor: pointer; }
+  .sidebar > details > p { margin: 4px 6px; }
+  .sidebar a {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ink);
+    padding: 7px 6px; border-radius: 5px; text-decoration: none; overflow-wrap: anywhere;
+  }
+  .sidebar a:hover, .sidebar a[aria-current] { background: var(--selected); }
+  .sidebar a[aria-current] { color: var(--accent); }
+  .sidebar a .muted { font-size: 0.8rem; text-align: end; }
+  .sidebar .introduced-kernels { margin: 8px 5px 0; }
+  .panel { padding: clamp(14px, 2vw, 26px); margin: 0 0 14px; }
+  .panel-heading, .graph-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; }
+  .graph-heading { justify-content: space-between; margin: 18px 0 8px; }
+  .status { color: var(--muted); font-size: 0.72rem; font-weight: 650; letter-spacing: 0.025em; white-space: nowrap; }
+  .status.verified, .status.verified_modulo_classical_obligations, .rule-legend .verified { color: var(--pass); }
+  .status.refuted, .rule-legend .refuted { color: var(--fail); }
+  .status.unsupported, .rule-legend .unsupported { color: var(--skip); }
+  .muted { color: var(--muted); }
+  .graph-frame {
+    border: 1px solid var(--border); border-radius: 8px; overflow: auto; padding: 14px;
+    background-image: radial-gradient(var(--border) 0.6px, transparent 0.6px);
+    background-size: 14px 14px;
+  }
+  .graph-frame svg { display: block; }
+  .graph-frame svg .node > :is(path, polygon, ellipse),
+  .graph-frame svg .node a > :is(path, polygon, ellipse) { fill: var(--surface); stroke: var(--border); }
+  .graph-frame svg .node a { cursor: pointer; }
+  .graph-frame svg .node a:is(:hover, :focus) > :is(path, polygon, ellipse) {
+    fill: var(--selected); stroke: var(--accent);
+  }
+  .graph-frame svg text { fill: var(--ink); }
+  .graph-frame svg .node.verified text:first-of-type { fill: var(--pass); }
+  .graph-frame svg .node.refuted text:first-of-type { fill: var(--fail); }
+  .graph-frame svg .node.unsupported text:first-of-type { fill: var(--skip); }
+  .graph-frame svg .edge { color: var(--muted); }
+  .graph-frame svg .edge.qubit { color: var(--qubit); }
+  .graph-frame svg .edge.bit { color: var(--bit); }
+  .graph-frame svg .edge.host path { stroke-dasharray: 5 4; }
+  .graph-frame svg .edge path, .graph-frame svg .edge polygon { stroke: currentColor; }
+  .graph-frame svg .edge polygon, .graph-frame svg .edge text { fill: currentColor; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 0.8rem; color: var(--muted); }
+  .rule-legend { margin: 0 0 8px; }
+  .pattern-view { margin: 18px 0 24px; }
+  .expand-patterns { margin-top: 12px; }
+  .patterns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .patterns h3 { margin-bottom: 8px; }
+  .pattern-dialog {
+    width: calc(100% - 24px); height: calc(100% - 24px); max-width: none; max-height: none;
+    padding: 0; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  }
+  .pattern-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  .pattern-dialog::backdrop { background: #0008; }
+  .pattern-toolbar, .zoom-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .pattern-toolbar { justify-content: space-between; padding: 14px; border-bottom: 1px solid var(--border); }
+  .pattern-dialog-body { overflow: auto; padding: 14px; }
+  .pattern-dialog .graph-frame svg { height: auto; }
+  .expand-patterns, .pattern-toolbar button {
+    font: inherit; padding: 4px 10px; cursor: pointer; color: var(--ink); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 5px;
+  }
+  .expand-patterns:hover, .pattern-toolbar button:hover:not(:disabled) { background: var(--selected); }
+  .pattern-toolbar button:disabled { opacity: 0.5; cursor: default; }
+  .zoom-controls output { min-width: 4ch; text-align: center; font-variant-numeric: tabular-nums; }
+  .sites { margin: 8px 0 0; padding-inline-start: 22px; }
+  @media (max-width: 740px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .sidebar { max-height: 15rem; overflow: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Docket: <code>qstack-step-u07gqx9b.json</code></h1>
+  <p><strong>Step verdict</strong> <span class="status unsupported">UNSUPPORTED</span> <span class="muted">· introduced kernels could not be verified</span></p>
+  <p><strong>Available rule backends</strong> structural, pauliverse, qcec, quivalence</p>
+</header>
+<div class="layout">
+  <nav class="sidebar" aria-label="Witness index"><details open><summary>Kernels</summary><a href="#kernel-0"><span>@main</span><span class="rule-count muted">5/5 rules verified</span></a><details class="introduced-kernels"><summary>Introduced kernels (3)</summary><p class="muted">These kernels have no source counterpart.</p><ul class="sites"><li><code>@__qstack_t_injection_1_identity</code> <span class="status verified">VERIFIED</span></li><li><code>@__qstack_t_injection_1_s</code> <span class="status verified">VERIFIED</span></li><li><code>@__qstack_t_injection_1</code> <span class="status unsupported">UNSUPPORTED</span></li></ul></details></details><details open><summary>Rules</summary><a href="#rule-0"><span>alloc</span><span class="status verified">VERIFIED</span></a><a href="#rule-1"><span>h</span><span class="status verified">VERIFIED</span></a><a href="#rule-2"><span>t → call @__qstack_t_injection_1</span><span class="status verified">VERIFIED</span></a><a href="#rule-3"><span>measure</span><span class="status verified">VERIFIED</span></a><a href="#rule-4"><span>return</span><span class="status verified">VERIFIED</span></a></details><details open><summary>Classical obligations</summary><a href="#rule-2-obligation-0"><span>@t_injection.1:correction</span><span class="muted">selector</span></a></details></nav>
+  <main>
+<section class="panel" id="kernel-0" data-panel tabindex="-1">
+  <h2>@main</h2>
+  <p>claim graph matches both kernels</p>
+  <div class="graph-heading">
+    <div class="panel-heading"><h3>Claim graph structure</h3><span class="status verified">VERIFIED</span></div>
+    <span class="muted">9 claims · 5/5 rules verified</span>
+  </div>
+  <p class="legend rule-legend"><strong>Rule verdicts</strong><span class="verified">✓ Verified</span></p>
+  <div class="graph-frame" role="region" aria-label="Claim graph for @main" tabindex="0">
+    <svg width="264pt" height="724pt"
+ viewBox="0.00 0.00 263.83 723.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="kernel&#45;0&#45;graph" class="graph" transform="scale(1 1) rotate(0) translate(10.8 712.8)">
+<!-- claim0 -->
+<g id="kernel&#45;0&#45;graph_node1" class="node verified">
+<title>claim0</title>
+<g id="a_kernel&#45;0&#45;graph_node1"><a xlink:href="#rule-0" xlink:title="main:n0 · rule rule&#45;e571b315ea185c3e1385cb012607819cae17b616883fd45f39fe3bc5debfb1e0 · verified">
+<path fill="lightgrey" stroke="black" d="M62.88,-702C62.88,-702 32.88,-702 32.88,-702 26.88,-702 20.88,-696 20.88,-690 20.88,-690 20.88,-678 20.88,-678 20.88,-672 26.88,-666 32.88,-666 32.88,-666 62.88,-666 62.88,-666 68.88,-666 74.88,-672 74.88,-678 74.88,-678 74.88,-690 74.88,-690 74.88,-696 68.88,-702 62.88,-702"/>
+<text text-anchor="middle" x="47.88" y="-680.1" font-family="sans-serif" font-size="12.00">✓ alloc</text>
+</a>
+</g>
+</g>
+<!-- claim1 -->
+<g id="kernel&#45;0&#45;graph_node2" class="node verified">
+<title>claim1</title>
+<g id="a_kernel&#45;0&#45;graph_node2"><a xlink:href="#rule-1" xlink:title="main:n1 · rule rule&#45;42eb9605480d7923318ff310b14e3044101f07d1c846c3ec2f956a5c24c9e02b · verified">
+<path fill="lightgrey" stroke="black" d="M62.88,-618.75C62.88,-618.75 32.88,-618.75 32.88,-618.75 26.88,-618.75 20.88,-612.75 20.88,-606.75 20.88,-606.75 20.88,-594.75 20.88,-594.75 20.88,-588.75 26.88,-582.75 32.88,-582.75 32.88,-582.75 62.88,-582.75 62.88,-582.75 68.88,-582.75 74.88,-588.75 74.88,-594.75 74.88,-594.75 74.88,-606.75 74.88,-606.75 74.88,-612.75 68.88,-618.75 62.88,-618.75"/>
+<text text-anchor="middle" x="47.88" y="-596.85" font-family="sans-serif" font-size="12.00">✓ h</text>
+</a>
+</g>
+</g>
+<!-- claim0&#45;&gt;claim1 -->
+<g id="kernel&#45;0&#45;graph_edge1" class="edge qubit">
+<title>claim0&#45;&gt;claim1</title>
+<g id="a_kernel&#45;0&#45;graph_edge1"><a xlink:title="main:e0 · output 0 → input 0">
+<path fill="none" stroke="black" d="M47.88,-665.77C47.88,-654.53 47.88,-639.68 47.88,-627.11"/>
+<polygon fill="black" stroke="black" points="50.15,-627.25 47.88,-620.75 45.6,-627.25 50.15,-627.25"/>
+</a>
+</g>
+<text text-anchor="middle" x="50.5" y="-638.5" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- claim2 -->
+<g id="kernel&#45;0&#45;graph_node3" class="node verified">
+<title>claim2</title>
+<g id="a_kernel&#45;0&#45;graph_node3"><a xlink:href="#rule-2" xlink:title="main:n2 · rule rule&#45;889367221b2a8e49f3987b990b96e39341d70983e9baa3721bc8ed9a0e65bf9e · verified">
+<path fill="lightgrey" stroke="black" d="M193.75,-535.5C193.75,-535.5 12,-535.5 12,-535.5 6,-535.5 0,-529.5 0,-523.5 0,-523.5 0,-511.5 0,-511.5 0,-505.5 6,-499.5 12,-499.5 12,-499.5 193.75,-499.5 193.75,-499.5 199.75,-499.5 205.75,-505.5 205.75,-511.5 205.75,-511.5 205.75,-523.5 205.75,-523.5 205.75,-529.5 199.75,-535.5 193.75,-535.5"/>
+<text text-anchor="middle" x="102.88" y="-513.6" font-family="sans-serif" font-size="12.00">✓ t → call @__qstack_t_injection_1</text>
+</a>
+</g>
+</g>
+<!-- claim1&#45;&gt;claim2 -->
+<g id="kernel&#45;0&#45;graph_edge2" class="edge qubit">
+<title>claim1&#45;&gt;claim2</title>
+<g id="a_kernel&#45;0&#45;graph_edge2"><a xlink:title="main:e1 · output 0 → input 0">
+<path fill="none" stroke="black" d="M59.54,-582.52C67.43,-570.86 77.97,-555.29 86.68,-542.43"/>
+<polygon fill="black" stroke="black" points="88.43,-543.9 90.19,-537.24 84.66,-541.35 88.43,-543.9"/>
+</a>
+</g>
+<text text-anchor="middle" x="81.29" y="-555.25" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- claim3 -->
+<g id="kernel&#45;0&#45;graph_node4" class="node verified">
+<title>claim3</title>
+<g id="a_kernel&#45;0&#45;graph_node4"><a xlink:href="#rule-2" xlink:title="main:n3 · rule rule&#45;889367221b2a8e49f3987b990b96e39341d70983e9baa3721bc8ed9a0e65bf9e · verified">
+<path fill="lightgrey" stroke="black" d="M193.75,-452.25C193.75,-452.25 12,-452.25 12,-452.25 6,-452.25 0,-446.25 0,-440.25 0,-440.25 0,-428.25 0,-428.25 0,-422.25 6,-416.25 12,-416.25 12,-416.25 193.75,-416.25 193.75,-416.25 199.75,-416.25 205.75,-422.25 205.75,-428.25 205.75,-428.25 205.75,-440.25 205.75,-440.25 205.75,-446.25 199.75,-452.25 193.75,-452.25"/>
+<text text-anchor="middle" x="102.88" y="-430.35" font-family="sans-serif" font-size="12.00">✓ t → call @__qstack_t_injection_1</text>
+</a>
+</g>
+</g>
+<!-- claim2&#45;&gt;claim3 -->
+<g id="kernel&#45;0&#45;graph_edge3" class="edge qubit">
+<title>claim2&#45;&gt;claim3</title>
+<g id="a_kernel&#45;0&#45;graph_edge3"><a xlink:title="main:e2 · output 0 → input 0">
+<path fill="none" stroke="black" d="M97.36,-499.23C95.84,-493.63 94.39,-487.36 93.62,-481.5 92.73,-474.61 93.44,-467.21 94.8,-460.4"/>
+<polygon fill="black" stroke="black" points="96.98,-461.05 96.27,-454.2 92.55,-459.99 96.98,-461.05"/>
+</a>
+</g>
+<text text-anchor="middle" x="96.25" y="-472" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- claim2&#45;&gt;claim3 -->
+<g id="kernel&#45;0&#45;graph_edge10" class="edge host">
+<title>claim2&#45;&gt;claim3</title>
+<path fill="none" stroke="black" d="M102.88,-499.27C102.88,-488.03 102.88,-473.18 102.88,-460.61"/>
+<polygon fill="black" stroke="black" points="105.15,-460.75 102.88,-454.25 100.6,-460.75 105.15,-460.75"/>
+<text text-anchor="middle" x="156.88" y="-472" font-family="sans-serif" font-size="10.00">host t_injection.1 · target</text>
+</g>
+<!-- claim4 -->
+<g id="kernel&#45;0&#45;graph_node5" class="node verified">
+<title>claim4</title>
+<g id="a_kernel&#45;0&#45;graph_node5"><a xlink:href="#rule-1" xlink:title="main:n4 · rule rule&#45;42eb9605480d7923318ff310b14e3044101f07d1c846c3ec2f956a5c24c9e02b · verified">
+<path fill="lightgrey" stroke="black" d="M84.88,-369C84.88,-369 54.88,-369 54.88,-369 48.88,-369 42.88,-363 42.88,-357 42.88,-357 42.88,-345 42.88,-345 42.88,-339 48.88,-333 54.88,-333 54.88,-333 84.88,-333 84.88,-333 90.88,-333 96.88,-339 96.88,-345 96.88,-345 96.88,-357 96.88,-357 96.88,-363 90.88,-369 84.88,-369"/>
+<text text-anchor="middle" x="69.88" y="-347.1" font-family="sans-serif" font-size="12.00">✓ h</text>
+</a>
+</g>
+</g>
+<!-- claim3&#45;&gt;claim4 -->
+<g id="kernel&#45;0&#45;graph_edge4" class="edge qubit">
+<title>claim3&#45;&gt;claim4</title>
+<g id="a_kernel&#45;0&#45;graph_edge4"><a xlink:title="main:e3 · output 0 → input 0">
+<path fill="none" stroke="black" d="M95.88,-416.02C91.23,-404.57 85.05,-389.36 79.88,-376.64"/>
+<polygon fill="black" stroke="black" points="82.1,-376.05 77.55,-370.89 77.88,-377.77 82.1,-376.05"/>
+</a>
+</g>
+<text text-anchor="middle" x="90.98" y="-388.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- claim5 -->
+<g id="kernel&#45;0&#45;graph_node6" class="node verified">
+<title>claim5</title>
+<g id="a_kernel&#45;0&#45;graph_node6"><a xlink:href="#rule-2" xlink:title="main:n5 · rule rule&#45;889367221b2a8e49f3987b990b96e39341d70983e9baa3721bc8ed9a0e65bf9e · verified">
+<path fill="lightgrey" stroke="black" d="M193.75,-285.75C193.75,-285.75 12,-285.75 12,-285.75 6,-285.75 0,-279.75 0,-273.75 0,-273.75 0,-261.75 0,-261.75 0,-255.75 6,-249.75 12,-249.75 12,-249.75 193.75,-249.75 193.75,-249.75 199.75,-249.75 205.75,-255.75 205.75,-261.75 205.75,-261.75 205.75,-273.75 205.75,-273.75 205.75,-279.75 199.75,-285.75 193.75,-285.75"/>
+<text text-anchor="middle" x="102.88" y="-263.85" font-family="sans-serif" font-size="12.00">✓ t → call @__qstack_t_injection_1</text>
+</a>
+</g>
+</g>
+<!-- claim3&#45;&gt;claim5 -->
+<g id="kernel&#45;0&#45;graph_edge11" class="edge host">
+<title>claim3&#45;&gt;claim5</title>
+<path fill="none" stroke="black" d="M103.91,-415.81C104.62,-402.89 105.51,-384.85 105.88,-369 106.25,-353 106.25,-349 105.88,-333 105.57,-320.12 104.94,-305.8 104.32,-293.95"/>
+<polygon fill="black" stroke="black" points="106.61,-294.08 103.99,-287.71 102.07,-294.32 106.61,-294.08"/>
+<text text-anchor="middle" x="160.15" y="-347.12" font-family="sans-serif" font-size="10.00">host t_injection.1 · target</text>
+</g>
+<!-- claim4&#45;&gt;claim5 -->
+<g id="kernel&#45;0&#45;graph_edge5" class="edge qubit">
+<title>claim4&#45;&gt;claim5</title>
+<g id="a_kernel&#45;0&#45;graph_edge5"><a xlink:title="main:e4 · output 0 → input 0">
+<path fill="none" stroke="black" d="M76.87,-332.77C81.52,-321.32 87.7,-306.11 92.87,-293.39"/>
+<polygon fill="black" stroke="black" points="94.87,-294.52 95.2,-287.64 90.65,-292.8 94.87,-294.52"/>
+</a>
+</g>
+<text text-anchor="middle" x="90.98" y="-305.5" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- claim6 -->
+<g id="kernel&#45;0&#45;graph_node7" class="node verified">
+<title>claim6</title>
+<g id="a_kernel&#45;0&#45;graph_node7"><a xlink:href="#rule-2" xlink:title="main:n6 · rule rule&#45;889367221b2a8e49f3987b990b96e39341d70983e9baa3721bc8ed9a0e65bf9e · verified">
+<path fill="lightgrey" stroke="black" d="M193.75,-202.5C193.75,-202.5 12,-202.5 12,-202.5 6,-202.5 0,-196.5 0,-190.5 0,-190.5 0,-178.5 0,-178.5 0,-172.5 6,-166.5 12,-166.5 12,-166.5 193.75,-166.5 193.75,-166.5 199.75,-166.5 205.75,-172.5 205.75,-178.5 205.75,-178.5 205.75,-190.5 205.75,-190.5 205.75,-196.5 199.75,-202.5 193.75,-202.5"/>
+<text text-anchor="middle" x="102.88" y="-180.6" font-family="sans-serif" font-size="12.00">✓ t → call @__qstack_t_injection_1</text>
+</a>
+</g>
+</g>
+<!-- claim5&#45;&gt;claim6 -->
+<g id="kernel&#45;0&#45;graph_edge6" class="edge qubit">
+<title>claim5&#45;&gt;claim6</title>
+<g id="a_kernel&#45;0&#45;graph_edge6"><a xlink:title="main:e5 · output 0 → input 0">
+<path fill="none" stroke="black" d="M96.62,-249.27C94.25,-240.66 92.38,-230.08 93.62,-220.5 94.05,-217.2 94.7,-213.78 95.45,-210.41"/>
+<polygon fill="black" stroke="black" points="97.63,-211.1 97,-204.24 93.21,-209.99 97.63,-211.1"/>
+</a>
+</g>
+<text text-anchor="middle" x="96.25" y="-222.25" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- claim5&#45;&gt;claim6 -->
+<g id="kernel&#45;0&#45;graph_edge12" class="edge host">
+<title>claim5&#45;&gt;claim6</title>
+<path fill="none" stroke="black" d="M102.88,-249.52C102.88,-238.28 102.88,-223.43 102.88,-210.86"/>
+<polygon fill="black" stroke="black" points="105.15,-211 102.88,-204.5 100.6,-211 105.15,-211"/>
+<text text-anchor="middle" x="156.88" y="-222.25" font-family="sans-serif" font-size="10.00">host t_injection.1 · target</text>
+</g>
+<!-- claim7 -->
+<g id="kernel&#45;0&#45;graph_node8" class="node verified">
+<title>claim7</title>
+<g id="a_kernel&#45;0&#45;graph_node8"><a xlink:href="#rule-3" xlink:title="main:n7 · rule rule&#45;b2e0dbca1389e385578236c8018d5a4e034f7c88bca11c8d2c78bfb1fa3ca1c8 · verified">
+<path fill="lightgrey" stroke="black" d="M128.12,-119.25C128.12,-119.25 77.62,-119.25 77.62,-119.25 71.62,-119.25 65.62,-113.25 65.62,-107.25 65.62,-107.25 65.62,-95.25 65.62,-95.25 65.62,-89.25 71.62,-83.25 77.62,-83.25 77.62,-83.25 128.12,-83.25 128.12,-83.25 134.12,-83.25 140.12,-89.25 140.12,-95.25 140.12,-95.25 140.12,-107.25 140.12,-107.25 140.12,-113.25 134.12,-119.25 128.12,-119.25"/>
+<text text-anchor="middle" x="102.88" y="-97.35" font-family="sans-serif" font-size="12.00">✓ measure</text>
+</a>
+</g>
+</g>
+<!-- claim6&#45;&gt;claim7 -->
+<g id="kernel&#45;0&#45;graph_edge7" class="edge qubit">
+<title>claim6&#45;&gt;claim7</title>
+<g id="a_kernel&#45;0&#45;graph_edge7"><a xlink:title="main:e6 · output 0 → input 0">
+<path fill="none" stroke="black" d="M102.88,-166.27C102.88,-155.03 102.88,-140.18 102.88,-127.61"/>
+<polygon fill="black" stroke="black" points="105.15,-127.75 102.88,-121.25 100.6,-127.75 105.15,-127.75"/>
+</a>
+</g>
+<text text-anchor="middle" x="105.5" y="-139" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- claim8 -->
+<g id="kernel&#45;0&#45;graph_node9" class="node verified">
+<title>claim8</title>
+<g id="a_kernel&#45;0&#45;graph_node9"><a xlink:href="#rule-4" xlink:title="main:n8 · rule rule&#45;0e874ef205d8e2828614ec1b495d10de06e6b4ff67b5629c0126731f84082cd3 · verified">
+<path fill="lightgrey" stroke="black" d="M120.25,-36C120.25,-36 85.5,-36 85.5,-36 79.5,-36 73.5,-30 73.5,-24 73.5,-24 73.5,-12 73.5,-12 73.5,-6 79.5,0 85.5,0 85.5,0 120.25,0 120.25,0 126.25,0 132.25,-6 132.25,-12 132.25,-12 132.25,-24 132.25,-24 132.25,-30 126.25,-36 120.25,-36"/>
+<text text-anchor="middle" x="102.88" y="-14.1" font-family="sans-serif" font-size="12.00">✓ return</text>
+</a>
+</g>
+</g>
+<!-- claim7&#45;&gt;claim8 -->
+<g id="kernel&#45;0&#45;graph_edge8" class="edge bit">
+<title>claim7&#45;&gt;claim8</title>
+<g id="a_kernel&#45;0&#45;graph_edge8"><a xlink:title="main:e7 · output 0 → input 0">
+<path fill="none" stroke="black" d="M102.88,-83.02C102.88,-71.78 102.88,-56.93 102.88,-44.36"/>
+<polygon fill="black" stroke="black" points="105.15,-44.5 102.88,-38 100.6,-44.5 105.15,-44.5"/>
+</a>
+</g>
+<text text-anchor="middle" x="108.12" y="-55.75" font-family="sans-serif" font-size="10.00">bit</text>
+</g>
+<!-- host0 -->
+<g id="kernel&#45;0&#45;graph_node10" class="node">
+<title>host0</title>
+<ellipse fill="lightgrey" stroke="black" cx="158.88" cy="-600.75" rx="64.86" ry="18"/>
+<text text-anchor="middle" x="158.88" y="-595.73" font-family="sans-serif" font-size="12.00">host t_injection.1</text>
+</g>
+<!-- host0&#45;&gt;claim2 -->
+<g id="kernel&#45;0&#45;graph_edge9" class="edge host">
+<title>host0&#45;&gt;claim2</title>
+<path fill="none" stroke="black" d="M147.27,-582.91C139.2,-571.2 128.31,-555.41 119.34,-542.39"/>
+<polygon fill="black" stroke="black" points="121.27,-541.18 115.71,-537.12 117.52,-543.76 121.27,-541.18"/>
+<text text-anchor="middle" x="188.23" y="-555.25" font-family="sans-serif" font-size="10.00">host t_injection.1 · target</text>
+</g>
+</g>
+</svg>
+
+  </div>
+</section>
+
+<section class="panel" id="rule-0" data-panel tabindex="-1">
+  <div class="panel-heading"><h2>alloc</h2><span class="status verified">VERIFIED</span></div>
+  <p class="muted">identity rule · <code>rule-e571b315ea185c3e1385cb012607819cae17b616883fd45f39fe3bc5debfb1e0</code></p>
+  <p><strong>Verifier</strong> structural · identical operation graphs</p>
+  <div class="pattern-view">
+    <div class="patterns"><section><h3>Source pattern</h3><div class="graph-frame" role="region" aria-label="Source pattern" tabindex="0"><svg width="171pt" height="58pt"
+ viewBox="0.00 0.00 170.85 57.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="rule&#45;0&#45;Source" class="graph" transform="scale(1 1) rotate(0) translate(10.8 46.8)">
+<!-- op0 -->
+<g id="rule&#45;0&#45;Source_node1" class="node">
+<title>op0</title>
+<path fill="lightgrey" stroke="black" d="M42,-36C42,-36 12,-36 12,-36 6,-36 0,-30 0,-24 0,-24 0,-12 0,-12 0,-6 6,0 12,0 12,0 42,0 42,0 48,0 54,-6 54,-12 54,-12 54,-24 54,-24 54,-30 48,-36 42,-36"/>
+<text text-anchor="middle" x="27" y="-12.97" font-family="sans-serif" font-size="12.00">alloc</text>
+</g>
+<!-- out0 -->
+<g id="rule&#45;0&#45;Source_node2" class="node">
+<title>out0</title>
+<ellipse fill="lightgrey" stroke="black" cx="122.25" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="122.25" y="-12.97" font-family="sans-serif" font-size="12.00">out 0</text>
+</g>
+<!-- op0&#45;&gt;out0 -->
+<g id="rule&#45;0&#45;Source_edge1" class="edge qubit">
+<title>op0&#45;&gt;out0</title>
+<g id="a_rule&#45;0&#45;Source_edge1"><a xlink:title="result 0.0 → port 0">
+<path fill="none" stroke="black" d="M54.47,-18C64.6,-18 76.3,-18 87.04,-18"/>
+<polygon fill="black" stroke="black" points="87.02,-20.28 93.52,-18 87.02,-15.73 87.02,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="74.62" y="-19.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+</g>
+</svg>
+</div></section><section><h3>Target pattern</h3><div class="graph-frame" role="region" aria-label="Target pattern" tabindex="0"><svg width="171pt" height="58pt"
+ viewBox="0.00 0.00 170.85 57.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="rule&#45;0&#45;Target" class="graph" transform="scale(1 1) rotate(0) translate(10.8 46.8)">
+<!-- op0 -->
+<g id="rule&#45;0&#45;Target_node1" class="node">
+<title>op0</title>
+<path fill="lightgrey" stroke="black" d="M42,-36C42,-36 12,-36 12,-36 6,-36 0,-30 0,-24 0,-24 0,-12 0,-12 0,-6 6,0 12,0 12,0 42,0 42,0 48,0 54,-6 54,-12 54,-12 54,-24 54,-24 54,-30 48,-36 42,-36"/>
+<text text-anchor="middle" x="27" y="-12.97" font-family="sans-serif" font-size="12.00">alloc</text>
+</g>
+<!-- out0 -->
+<g id="rule&#45;0&#45;Target_node2" class="node">
+<title>out0</title>
+<ellipse fill="lightgrey" stroke="black" cx="122.25" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="122.25" y="-12.97" font-family="sans-serif" font-size="12.00">out 0</text>
+</g>
+<!-- op0&#45;&gt;out0 -->
+<g id="rule&#45;0&#45;Target_edge1" class="edge qubit">
+<title>op0&#45;&gt;out0</title>
+<g id="a_rule&#45;0&#45;Target_edge1"><a xlink:title="result 0.0 → port 0">
+<path fill="none" stroke="black" d="M54.47,-18C64.6,-18 76.3,-18 87.04,-18"/>
+<polygon fill="black" stroke="black" points="87.02,-20.28 93.52,-18 87.02,-15.73 87.02,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="74.62" y="-19.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+</g>
+</svg>
+</div></section></div>
+    <button type="button" class="expand-patterns" aria-haspopup="dialog">Expand circuits</button>
+  </div>
+  <h3>Applications</h3>
+  <ul class="sites"><li><a href="#kernel-0">@main</a> <code>main:n0</code> <span class="muted">operations 0 → 0</span></li></ul>
+</section>
+
+<section class="panel" id="rule-1" data-panel tabindex="-1">
+  <div class="panel-heading"><h2>h</h2><span class="status verified">VERIFIED</span></div>
+  <p class="muted">identity rule · <code>rule-42eb9605480d7923318ff310b14e3044101f07d1c846c3ec2f956a5c24c9e02b</code></p>
+  <p><strong>Verifier</strong> structural · identical operation graphs</p>
+  <div class="pattern-view">
+    <div class="patterns"><section><h3>Source pattern</h3><div class="graph-frame" role="region" aria-label="Source pattern" tabindex="0"><svg width="279pt" height="58pt"
+ viewBox="0.00 0.00 279.10 57.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="rule&#45;1&#45;Source" class="graph" transform="scale(1 1) rotate(0) translate(10.8 46.8)">
+<!-- arg0 -->
+<g id="rule&#45;1&#45;Source_node1" class="node">
+<title>arg0</title>
+<ellipse fill="lightgrey" stroke="black" cx="27" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="27" y="-12.97" font-family="sans-serif" font-size="12.00">in 0</text>
+</g>
+<!-- op0 -->
+<g id="rule&#45;1&#45;Source_node2" class="node">
+<title>op0</title>
+<path fill="lightgrey" stroke="black" d="M150.25,-36C150.25,-36 107.25,-36 107.25,-36 101.25,-36 95.25,-30 95.25,-24 95.25,-24 95.25,-12 95.25,-12 95.25,-6 101.25,0 107.25,0 107.25,0 150.25,0 150.25,0 156.25,0 162.25,-6 162.25,-12 162.25,-12 162.25,-24 162.25,-24 162.25,-30 156.25,-36 150.25,-36"/>
+<text text-anchor="middle" x="128.75" y="-12.97" font-family="sans-serif" font-size="12.00">cliffords.h</text>
+</g>
+<!-- arg0&#45;&gt;op0 -->
+<g id="rule&#45;1&#45;Source_edge1" class="edge qubit">
+<title>arg0&#45;&gt;op0</title>
+<g id="a_rule&#45;1&#45;Source_edge1"><a xlink:title="arg 0.0 → port 0">
+<path fill="none" stroke="black" d="M54.47,-18C64.5,-18 76.17,-18 87.2,-18"/>
+<polygon fill="black" stroke="black" points="87.08,-20.28 93.58,-18 87.08,-15.73 87.08,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="74.62" y="-19.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- out0 -->
+<g id="rule&#45;1&#45;Source_node3" class="node">
+<title>out0</title>
+<ellipse fill="lightgrey" stroke="black" cx="230.5" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="230.5" y="-12.97" font-family="sans-serif" font-size="12.00">out 0</text>
+</g>
+<!-- op0&#45;&gt;out0 -->
+<g id="rule&#45;1&#45;Source_edge2" class="edge qubit">
+<title>op0&#45;&gt;out0</title>
+<g id="a_rule&#45;1&#45;Source_edge2"><a xlink:title="result 0.0 → port 0">
+<path fill="none" stroke="black" d="M162.69,-18C173.18,-18 184.81,-18 195.38,-18"/>
+<polygon fill="black" stroke="black" points="195.21,-20.28 201.71,-18 195.21,-15.73 195.21,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="182.88" y="-19.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+</g>
+</svg>
+</div></section><section><h3>Target pattern</h3><div class="graph-frame" role="region" aria-label="Target pattern" tabindex="0"><svg width="279pt" height="58pt"
+ viewBox="0.00 0.00 279.10 57.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="rule&#45;1&#45;Target" class="graph" transform="scale(1 1) rotate(0) translate(10.8 46.8)">
+<!-- arg0 -->
+<g id="rule&#45;1&#45;Target_node1" class="node">
+<title>arg0</title>
+<ellipse fill="lightgrey" stroke="black" cx="27" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="27" y="-12.97" font-family="sans-serif" font-size="12.00">in 0</text>
+</g>
+<!-- op0 -->
+<g id="rule&#45;1&#45;Target_node2" class="node">
+<title>op0</title>
+<path fill="lightgrey" stroke="black" d="M150.25,-36C150.25,-36 107.25,-36 107.25,-36 101.25,-36 95.25,-30 95.25,-24 95.25,-24 95.25,-12 95.25,-12 95.25,-6 101.25,0 107.25,0 107.25,0 150.25,0 150.25,0 156.25,0 162.25,-6 162.25,-12 162.25,-12 162.25,-24 162.25,-24 162.25,-30 156.25,-36 150.25,-36"/>
+<text text-anchor="middle" x="128.75" y="-12.97" font-family="sans-serif" font-size="12.00">cliffords.h</text>
+</g>
+<!-- arg0&#45;&gt;op0 -->
+<g id="rule&#45;1&#45;Target_edge1" class="edge qubit">
+<title>arg0&#45;&gt;op0</title>
+<g id="a_rule&#45;1&#45;Target_edge1"><a xlink:title="arg 0.0 → port 0">
+<path fill="none" stroke="black" d="M54.47,-18C64.5,-18 76.17,-18 87.2,-18"/>
+<polygon fill="black" stroke="black" points="87.08,-20.28 93.58,-18 87.08,-15.73 87.08,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="74.62" y="-19.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- out0 -->
+<g id="rule&#45;1&#45;Target_node3" class="node">
+<title>out0</title>
+<ellipse fill="lightgrey" stroke="black" cx="230.5" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="230.5" y="-12.97" font-family="sans-serif" font-size="12.00">out 0</text>
+</g>
+<!-- op0&#45;&gt;out0 -->
+<g id="rule&#45;1&#45;Target_edge2" class="edge qubit">
+<title>op0&#45;&gt;out0</title>
+<g id="a_rule&#45;1&#45;Target_edge2"><a xlink:title="result 0.0 → port 0">
+<path fill="none" stroke="black" d="M162.69,-18C173.18,-18 184.81,-18 195.38,-18"/>
+<polygon fill="black" stroke="black" points="195.21,-20.28 201.71,-18 195.21,-15.73 195.21,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="182.88" y="-19.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+</g>
+</svg>
+</div></section></div>
+    <button type="button" class="expand-patterns" aria-haspopup="dialog">Expand circuits</button>
+  </div>
+  <h3>Applications</h3>
+  <ul class="sites"><li><a href="#kernel-0">@main</a> <code>main:n1</code> <span class="muted">operations 1 → 1</span></li><li><a href="#kernel-0">@main</a> <code>main:n4</code> <span class="muted">operations 4 → 4</span></li></ul>
+</section>
+
+<section class="panel" id="rule-2" data-panel tabindex="-1">
+  <div class="panel-heading"><h2>t → call @__qstack_t_injection_1</h2><span class="status verified">VERIFIED</span></div>
+  <p class="muted">fixup rule · <code>rule-889367221b2a8e49f3987b990b96e39341d70983e9baa3721bc8ed9a0e65bf9e</code></p>
+  <p><strong>Verifier</strong> quivalence 0.1.0 · every case keeps the logical action under its tag, and the cases cover every branch</p><details><summary>Backends tried</summary><ol class="sites"><li>pauliverse 0.2.10 <span class="status unsupported">UNSUPPORTED</span> · not a Clifford gate</li><li>quivalence 0.1.0 <span class="status verified">VERIFIED</span> · each of the 1 possible branches applies the source up to a nonzero factor</li></ol></details><details class="classical-obligation" id="rule-2-obligation-0"><summary>Classical obligation for <code>@t_injection.1:correction</code></summary><p>Required selector outputs for reachable inputs. The callback must preserve its context.</p><ul class="sites"><li><code>0</code> → <code>0</code></li><li><code>1</code> → <code>1</code></li></ul></details><details><summary>Correction cases</summary><ul class="sites"><li><code>@t_injection.1:correction</code> selects <code>0</code> (<code>@__qstack_t_injection_1_identity</code>) <span class="status verified">VERIFIED</span> · keeps the logical action when bit 0 is 0</li><li><code>@t_injection.1:correction</code> selects <code>1</code> (<code>@__qstack_t_injection_1_s</code>) <span class="status verified">VERIFIED</span> · keeps the logical action when bit 0 is 1</li></ul></details>
+  <div class="pattern-view">
+    <div class="patterns"><section><h3>Source pattern</h3><div class="graph-frame" role="region" aria-label="Source pattern" tabindex="0"><svg width="266pt" height="58pt"
+ viewBox="0.00 0.00 266.35 57.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="rule&#45;2&#45;Source" class="graph" transform="scale(1 1) rotate(0) translate(10.8 46.8)">
+<!-- arg0 -->
+<g id="rule&#45;2&#45;Source_node1" class="node">
+<title>arg0</title>
+<ellipse fill="lightgrey" stroke="black" cx="27" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="27" y="-12.97" font-family="sans-serif" font-size="12.00">in 0</text>
+</g>
+<!-- op0 -->
+<g id="rule&#45;2&#45;Source_node2" class="node">
+<title>op0</title>
+<path fill="lightgrey" stroke="black" d="M137.5,-36C137.5,-36 107.25,-36 107.25,-36 101.25,-36 95.25,-30 95.25,-24 95.25,-24 95.25,-12 95.25,-12 95.25,-6 101.25,0 107.25,0 107.25,0 137.5,0 137.5,0 143.5,0 149.5,-6 149.5,-12 149.5,-12 149.5,-24 149.5,-24 149.5,-30 143.5,-36 137.5,-36"/>
+<text text-anchor="middle" x="122.38" y="-12.97" font-family="sans-serif" font-size="12.00">magic.t</text>
+</g>
+<!-- arg0&#45;&gt;op0 -->
+<g id="rule&#45;2&#45;Source_edge1" class="edge qubit">
+<title>arg0&#45;&gt;op0</title>
+<g id="a_rule&#45;2&#45;Source_edge1"><a xlink:title="arg 0.0 → port 0">
+<path fill="none" stroke="black" d="M54.01,-18C64.26,-18 76.17,-18 87.11,-18"/>
+<polygon fill="black" stroke="black" points="86.84,-20.28 93.34,-18 86.84,-15.73 86.84,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="74.62" y="-19.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- out0 -->
+<g id="rule&#45;2&#45;Source_node3" class="node">
+<title>out0</title>
+<ellipse fill="lightgrey" stroke="black" cx="217.75" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="217.75" y="-12.97" font-family="sans-serif" font-size="12.00">out 0</text>
+</g>
+<!-- op0&#45;&gt;out0 -->
+<g id="rule&#45;2&#45;Source_edge2" class="edge qubit">
+<title>op0&#45;&gt;out0</title>
+<g id="a_rule&#45;2&#45;Source_edge2"><a xlink:title="result 0.0 → port 0">
+<path fill="none" stroke="black" d="M149.88,-18C160.02,-18 171.74,-18 182.5,-18"/>
+<polygon fill="black" stroke="black" points="182.49,-20.28 188.99,-18 182.49,-15.73 182.49,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="170.12" y="-19.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+</g>
+</svg>
+</div></section><section><h3>Target pattern</h3><div class="graph-frame" role="region" aria-label="Target pattern" tabindex="0"><svg width="553pt" height="113pt"
+ viewBox="0.00 0.00 552.82 112.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="rule&#45;2&#45;Target" class="graph" transform="scale(1 1) rotate(0) translate(10.8 101.8)">
+<!-- arg0 -->
+<g id="rule&#45;2&#45;Target_node1" class="node">
+<title>arg0</title>
+<ellipse fill="lightgrey" stroke="black" cx="64.86" cy="-73" rx="27" ry="18"/>
+<text text-anchor="middle" x="64.86" y="-67.97" font-family="sans-serif" font-size="12.00">in 0</text>
+</g>
+<!-- op0 -->
+<g id="rule&#45;2&#45;Target_node2" class="node">
+<title>op0</title>
+<path fill="lightgrey" stroke="black" d="M423.97,-63C423.97,-63 251.97,-63 251.97,-63 245.97,-63 239.97,-57 239.97,-51 239.97,-51 239.97,-39 239.97,-39 239.97,-33 245.97,-27 251.97,-27 251.97,-27 423.97,-27 423.97,-27 429.97,-27 435.97,-33 435.97,-39 435.97,-39 435.97,-51 435.97,-51 435.97,-57 429.97,-63 423.97,-63"/>
+<text text-anchor="middle" x="337.97" y="-46.35" font-family="sans-serif" font-size="12.00">call</text>
+<text text-anchor="middle" x="337.97" y="-33.6" font-family="sans-serif" font-size="12.00">callee = @__qstack_t_injection_1</text>
+</g>
+<!-- arg0&#45;&gt;op0 -->
+<g id="rule&#45;2&#45;Target_edge2" class="edge qubit">
+<title>arg0&#45;&gt;op0</title>
+<g id="a_rule&#45;2&#45;Target_edge2"><a xlink:title="arg 0.0 → port 0">
+<path fill="none" stroke="black" d="M91.85,-70.32C124.06,-66.99 180.92,-61.12 231.77,-55.86"/>
+<polygon fill="black" stroke="black" points="231.81,-58.15 238.04,-55.22 231.34,-53.62 231.81,-58.15"/>
+</a>
+</g>
+<text text-anchor="middle" x="184.84" y="-65.69" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- out0 -->
+<g id="rule&#45;2&#45;Target_node4" class="node">
+<title>out0</title>
+<ellipse fill="lightgrey" stroke="black" cx="504.22" cy="-45" rx="27" ry="18"/>
+<text text-anchor="middle" x="504.22" y="-39.98" font-family="sans-serif" font-size="12.00">out 0</text>
+</g>
+<!-- op0&#45;&gt;out0 -->
+<g id="rule&#45;2&#45;Target_edge3" class="edge qubit">
+<title>op0&#45;&gt;out0</title>
+<g id="a_rule&#45;2&#45;Target_edge3"><a xlink:title="result 0.0 → port 0">
+<path fill="none" stroke="black" d="M436.41,-45C448.07,-45 459.3,-45 469.11,-45"/>
+<polygon fill="black" stroke="black" points="468.99,-47.28 475.49,-45 468.99,-42.73 468.99,-47.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="456.59" y="-46.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- host0 -->
+<g id="rule&#45;2&#45;Target_node3" class="node">
+<title>host0</title>
+<ellipse fill="lightgrey" stroke="black" cx="64.86" cy="-18" rx="64.86" ry="18"/>
+<text text-anchor="middle" x="64.86" y="-12.97" font-family="sans-serif" font-size="12.00">host t_injection.1</text>
+</g>
+<!-- host0&#45;&gt;op0 -->
+<g id="rule&#45;2&#45;Target_edge1" class="edge host">
+<title>host0&#45;&gt;op0</title>
+<path fill="none" stroke="black" d="M126.36,-24.03C157.47,-27.12 196.27,-30.99 232.07,-34.55"/>
+<polygon fill="black" stroke="black" points="231.46,-36.78 238.15,-35.16 231.91,-32.25 231.46,-36.78"/>
+<text text-anchor="middle" x="184.84" y="-34.87" font-family="sans-serif" font-size="10.00">host t_injection.1</text>
+</g>
+</g>
+</svg>
+</div></section></div>
+    <button type="button" class="expand-patterns" aria-haspopup="dialog">Expand circuits</button>
+  </div>
+  <h3>Applications</h3>
+  <ul class="sites"><li><a href="#kernel-0">@main</a> <code>main:n2</code> <span class="muted">operations 2 → 2</span></li><li><a href="#kernel-0">@main</a> <code>main:n3</code> <span class="muted">operations 3 → 3</span></li><li><a href="#kernel-0">@main</a> <code>main:n5</code> <span class="muted">operations 5 → 5</span></li><li><a href="#kernel-0">@main</a> <code>main:n6</code> <span class="muted">operations 6 → 6</span></li></ul>
+</section>
+
+<section class="panel" id="rule-3" data-panel tabindex="-1">
+  <div class="panel-heading"><h2>measure</h2><span class="status verified">VERIFIED</span></div>
+  <p class="muted">identity rule · <code>rule-b2e0dbca1389e385578236c8018d5a4e034f7c88bca11c8d2c78bfb1fa3ca1c8</code></p>
+  <p><strong>Verifier</strong> structural · identical operation graphs</p>
+  <div class="pattern-view">
+    <div class="patterns"><section><h3>Source pattern</h3><div class="graph-frame" role="region" aria-label="Source pattern" tabindex="0"><svg width="280pt" height="58pt"
+ viewBox="0.00 0.00 279.85 57.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="rule&#45;3&#45;Source" class="graph" transform="scale(1 1) rotate(0) translate(10.8 46.8)">
+<!-- arg0 -->
+<g id="rule&#45;3&#45;Source_node1" class="node">
+<title>arg0</title>
+<ellipse fill="lightgrey" stroke="black" cx="27" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="27" y="-12.97" font-family="sans-serif" font-size="12.00">in 0</text>
+</g>
+<!-- op0 -->
+<g id="rule&#45;3&#45;Source_node2" class="node">
+<title>op0</title>
+<path fill="lightgrey" stroke="black" d="M145.75,-36C145.75,-36 107.25,-36 107.25,-36 101.25,-36 95.25,-30 95.25,-24 95.25,-24 95.25,-12 95.25,-12 95.25,-6 101.25,0 107.25,0 107.25,0 145.75,0 145.75,0 151.75,0 157.75,-6 157.75,-12 157.75,-12 157.75,-24 157.75,-24 157.75,-30 151.75,-36 145.75,-36"/>
+<text text-anchor="middle" x="126.5" y="-12.97" font-family="sans-serif" font-size="12.00">measure</text>
+</g>
+<!-- arg0&#45;&gt;op0 -->
+<g id="rule&#45;3&#45;Source_edge1" class="edge qubit">
+<title>arg0&#45;&gt;op0</title>
+<g id="a_rule&#45;3&#45;Source_edge1"><a xlink:title="arg 0.0 → port 0">
+<path fill="none" stroke="black" d="M54.38,-18C64.46,-18 76.16,-18 87.13,-18"/>
+<polygon fill="black" stroke="black" points="86.94,-20.28 93.44,-18 86.94,-15.73 86.94,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="74.62" y="-19.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- out0 -->
+<g id="rule&#45;3&#45;Source_node3" class="node">
+<title>out0</title>
+<ellipse fill="lightgrey" stroke="black" cx="231.25" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="231.25" y="-12.97" font-family="sans-serif" font-size="12.00">out 0</text>
+</g>
+<!-- op0&#45;&gt;out0 -->
+<g id="rule&#45;3&#45;Source_edge2" class="edge bit">
+<title>op0&#45;&gt;out0</title>
+<g id="a_rule&#45;3&#45;Source_edge2"><a xlink:title="result 0.0 → port 0">
+<path fill="none" stroke="black" d="M158.05,-18C169.99,-18 183.73,-18 196,-18"/>
+<polygon fill="black" stroke="black" points="195.81,-20.28 202.31,-18 195.81,-15.73 195.81,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="181" y="-19.75" font-family="sans-serif" font-size="10.00">bit</text>
+</g>
+</g>
+</svg>
+</div></section><section><h3>Target pattern</h3><div class="graph-frame" role="region" aria-label="Target pattern" tabindex="0"><svg width="280pt" height="58pt"
+ viewBox="0.00 0.00 279.85 57.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="rule&#45;3&#45;Target" class="graph" transform="scale(1 1) rotate(0) translate(10.8 46.8)">
+<!-- arg0 -->
+<g id="rule&#45;3&#45;Target_node1" class="node">
+<title>arg0</title>
+<ellipse fill="lightgrey" stroke="black" cx="27" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="27" y="-12.97" font-family="sans-serif" font-size="12.00">in 0</text>
+</g>
+<!-- op0 -->
+<g id="rule&#45;3&#45;Target_node2" class="node">
+<title>op0</title>
+<path fill="lightgrey" stroke="black" d="M145.75,-36C145.75,-36 107.25,-36 107.25,-36 101.25,-36 95.25,-30 95.25,-24 95.25,-24 95.25,-12 95.25,-12 95.25,-6 101.25,0 107.25,0 107.25,0 145.75,0 145.75,0 151.75,0 157.75,-6 157.75,-12 157.75,-12 157.75,-24 157.75,-24 157.75,-30 151.75,-36 145.75,-36"/>
+<text text-anchor="middle" x="126.5" y="-12.97" font-family="sans-serif" font-size="12.00">measure</text>
+</g>
+<!-- arg0&#45;&gt;op0 -->
+<g id="rule&#45;3&#45;Target_edge1" class="edge qubit">
+<title>arg0&#45;&gt;op0</title>
+<g id="a_rule&#45;3&#45;Target_edge1"><a xlink:title="arg 0.0 → port 0">
+<path fill="none" stroke="black" d="M54.38,-18C64.46,-18 76.16,-18 87.13,-18"/>
+<polygon fill="black" stroke="black" points="86.94,-20.28 93.44,-18 86.94,-15.73 86.94,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="74.62" y="-19.75" font-family="sans-serif" font-size="10.00">q</text>
+</g>
+<!-- out0 -->
+<g id="rule&#45;3&#45;Target_node3" class="node">
+<title>out0</title>
+<ellipse fill="lightgrey" stroke="black" cx="231.25" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="231.25" y="-12.97" font-family="sans-serif" font-size="12.00">out 0</text>
+</g>
+<!-- op0&#45;&gt;out0 -->
+<g id="rule&#45;3&#45;Target_edge2" class="edge bit">
+<title>op0&#45;&gt;out0</title>
+<g id="a_rule&#45;3&#45;Target_edge2"><a xlink:title="result 0.0 → port 0">
+<path fill="none" stroke="black" d="M158.05,-18C169.99,-18 183.73,-18 196,-18"/>
+<polygon fill="black" stroke="black" points="195.81,-20.28 202.31,-18 195.81,-15.73 195.81,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="181" y="-19.75" font-family="sans-serif" font-size="10.00">bit</text>
+</g>
+</g>
+</svg>
+</div></section></div>
+    <button type="button" class="expand-patterns" aria-haspopup="dialog">Expand circuits</button>
+  </div>
+  <h3>Applications</h3>
+  <ul class="sites"><li><a href="#kernel-0">@main</a> <code>main:n7</code> <span class="muted">operations 7 → 7</span></li></ul>
+</section>
+
+<section class="panel" id="rule-4" data-panel tabindex="-1">
+  <div class="panel-heading"><h2>return</h2><span class="status verified">VERIFIED</span></div>
+  <p class="muted">identity rule · <code>rule-0e874ef205d8e2828614ec1b495d10de06e6b4ff67b5629c0126731f84082cd3</code></p>
+  <p><strong>Verifier</strong> structural · identical operation graphs</p>
+  <div class="pattern-view">
+    <div class="patterns"><section><h3>Source pattern</h3><div class="graph-frame" role="region" aria-label="Source pattern" tabindex="0"><svg width="176pt" height="58pt"
+ viewBox="0.00 0.00 176.10 57.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="rule&#45;4&#45;Source" class="graph" transform="scale(1 1) rotate(0) translate(10.8 46.8)">
+<!-- arg0 -->
+<g id="rule&#45;4&#45;Source_node1" class="node">
+<title>arg0</title>
+<ellipse fill="lightgrey" stroke="black" cx="27" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="27" y="-12.97" font-family="sans-serif" font-size="12.00">in 0</text>
+</g>
+<!-- op0 -->
+<g id="rule&#45;4&#45;Source_node2" class="node">
+<title>op0</title>
+<path fill="lightgrey" stroke="black" d="M142.5,-36C142.5,-36 112.5,-36 112.5,-36 106.5,-36 100.5,-30 100.5,-24 100.5,-24 100.5,-12 100.5,-12 100.5,-6 106.5,0 112.5,0 112.5,0 142.5,0 142.5,0 148.5,0 154.5,-6 154.5,-12 154.5,-12 154.5,-24 154.5,-24 154.5,-30 148.5,-36 142.5,-36"/>
+<text text-anchor="middle" x="127.5" y="-12.97" font-family="sans-serif" font-size="12.00">return</text>
+</g>
+<!-- arg0&#45;&gt;op0 -->
+<g id="rule&#45;4&#45;Source_edge1" class="edge bit">
+<title>arg0&#45;&gt;op0</title>
+<g id="a_rule&#45;4&#45;Source_edge1"><a xlink:title="arg 0.0 → port 0">
+<path fill="none" stroke="black" d="M54.4,-18C65.99,-18 79.75,-18 92.13,-18"/>
+<polygon fill="black" stroke="black" points="92.02,-20.28 98.52,-18 92.02,-15.73 92.02,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="77.25" y="-19.75" font-family="sans-serif" font-size="10.00">bit</text>
+</g>
+</g>
+</svg>
+</div></section><section><h3>Target pattern</h3><div class="graph-frame" role="region" aria-label="Target pattern" tabindex="0"><svg width="176pt" height="58pt"
+ viewBox="0.00 0.00 176.10 57.60" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="rule&#45;4&#45;Target" class="graph" transform="scale(1 1) rotate(0) translate(10.8 46.8)">
+<!-- arg0 -->
+<g id="rule&#45;4&#45;Target_node1" class="node">
+<title>arg0</title>
+<ellipse fill="lightgrey" stroke="black" cx="27" cy="-18" rx="27" ry="18"/>
+<text text-anchor="middle" x="27" y="-12.97" font-family="sans-serif" font-size="12.00">in 0</text>
+</g>
+<!-- op0 -->
+<g id="rule&#45;4&#45;Target_node2" class="node">
+<title>op0</title>
+<path fill="lightgrey" stroke="black" d="M142.5,-36C142.5,-36 112.5,-36 112.5,-36 106.5,-36 100.5,-30 100.5,-24 100.5,-24 100.5,-12 100.5,-12 100.5,-6 106.5,0 112.5,0 112.5,0 142.5,0 142.5,0 148.5,0 154.5,-6 154.5,-12 154.5,-12 154.5,-24 154.5,-24 154.5,-30 148.5,-36 142.5,-36"/>
+<text text-anchor="middle" x="127.5" y="-12.97" font-family="sans-serif" font-size="12.00">return</text>
+</g>
+<!-- arg0&#45;&gt;op0 -->
+<g id="rule&#45;4&#45;Target_edge1" class="edge bit">
+<title>arg0&#45;&gt;op0</title>
+<g id="a_rule&#45;4&#45;Target_edge1"><a xlink:title="arg 0.0 → port 0">
+<path fill="none" stroke="black" d="M54.4,-18C65.99,-18 79.75,-18 92.13,-18"/>
+<polygon fill="black" stroke="black" points="92.02,-20.28 98.52,-18 92.02,-15.73 92.02,-20.28"/>
+</a>
+</g>
+<text text-anchor="middle" x="77.25" y="-19.75" font-family="sans-serif" font-size="10.00">bit</text>
+</g>
+</g>
+</svg>
+</div></section></div>
+    <button type="button" class="expand-patterns" aria-haspopup="dialog">Expand circuits</button>
+  </div>
+  <h3>Applications</h3>
+  <ul class="sites"><li><a href="#kernel-0">@main</a> <code>main:n8</code> <span class="muted">operations 8 → 8</span></li></ul>
+</section></main>
+</div>
+<dialog class="pattern-dialog" aria-labelledby="pattern-dialog-title">
+  <div class="pattern-toolbar">
+    <h2 id="pattern-dialog-title">Rule circuits</h2>
+    <div class="zoom-controls" role="group" aria-label="Circuit zoom">
+      <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+      <output id="zoom-level">100%</output>
+      <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" id="zoom-fit">Fit width</button>
+      <button type="button" id="zoom-reset">Reset zoom</button>
+    </div>
+    <form method="dialog"><button autofocus>Close</button></form>
+  </div>
+  <div class="pattern-dialog-body"></div>
+</dialog>
+<template id="wire-legend">
+  <p class="legend"><span>q · Qubit</span><span>bit · Classical bit</span><span>Dashed · Host dependency</span></p>
+</template>
+<script>
+  const panels = Array.from(document.querySelectorAll("[data-panel]"));
+  const navigation = Array.from(document.querySelectorAll(".sidebar a"));
+  const legend = document.getElementById("wire-legend");
+  for (const heading of document.querySelectorAll(".graph-heading")) {
+    heading.parentElement.append(legend.content.cloneNode(true));
+  }
+  function showPanel(focus) {
+    const target = document.getElementById(location.hash.slice(1));
+    const active = target?.closest("[data-panel]") || panels[0];
+    if (!active) return;
+    const obligation = target?.matches(".classical-obligation") ? target : null;
+    for (const panel of panels) panel.hidden = panel !== active;
+    for (const link of navigation) {
+      if (link.hash === "#" + (obligation || active).id) link.setAttribute("aria-current", "location");
+      else link.removeAttribute("aria-current");
+    }
+    if (obligation) {
+      obligation.open = true;
+      if (focus) obligation.querySelector("summary").focus({ preventScroll: true });
+      obligation.scrollIntoView({ block: "start" });
+    } else if (focus) active.focus();
+  }
+  for (const link of navigation) {
+    link.addEventListener("click", () => {
+      if (link.hash === location.hash) showPanel(true);
+    });
+  }
+  window.addEventListener("hashchange", () => showPanel(true));
+  showPanel(false);
+
+  const patternDialog = document.querySelector(".pattern-dialog");
+  const dialogBody = patternDialog.querySelector(".pattern-dialog-body");
+  const zoomOut = document.getElementById("zoom-out");
+  const zoomIn = document.getElementById("zoom-in");
+  const zoomLevel = document.getElementById("zoom-level");
+  const minZoom = 0.25;
+  const maxZoom = 4;
+  let zoom = 1;
+  let patternView;
+
+  function setZoom(scale) {
+    zoom = scale;
+    for (const svg of dialogBody.querySelectorAll(".graph-frame svg")) {
+      svg.style.width = svg.width.baseVal.value * zoom + "px";
+    }
+    zoomLevel.value = Math.round(zoom * 100) + "%";
+    zoomOut.disabled = zoom <= minZoom;
+    zoomIn.disabled = zoom >= maxZoom;
+  }
+  zoomOut.addEventListener("click", () => setZoom(Math.max(minZoom, zoom / 1.25)));
+  zoomIn.addEventListener("click", () => setZoom(Math.min(maxZoom, zoom * 1.25)));
+  document.getElementById("zoom-reset").addEventListener("click", () => setZoom(1));
+  document.getElementById("zoom-fit").addEventListener("click", () => {
+    let scale = 1;
+    for (const frame of dialogBody.querySelectorAll(".graph-frame")) {
+      const style = getComputedStyle(frame);
+      const width = frame.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      scale = Math.min(scale, width / frame.querySelector("svg").width.baseVal.value);
+    }
+    setZoom(scale);
+  });
+  for (const button of document.querySelectorAll(".expand-patterns")) {
+    button.addEventListener("click", () => {
+      patternView = button.closest(".pattern-view");
+      dialogBody.append(patternView.querySelector(".patterns"));
+      patternDialog.showModal();
+      dialogBody.scrollTop = 0;
+      setZoom(1);
+    });
+  }
+  patternDialog.addEventListener("close", () => {
+    for (const svg of dialogBody.querySelectorAll(".graph-frame svg")) svg.style.removeProperty("width");
+    patternView.prepend(dialogBody.firstElementChild);
+    patternView.querySelector(".expand-patterns").focus({ preventScroll: true });
+  });
+</script>
+</body>
+</html>

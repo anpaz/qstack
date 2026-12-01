@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from xdsl.dialects.builtin import ModuleOp
 
-from qstack.dialect.core import UnitaryGateOp
+from qstack.dialect.core import PreparationOp, UnitaryGateOp
 from qstack.dialect.qec import SyndromeExtractionOp
 
 
@@ -31,6 +31,8 @@ def check_stim_compatible(module: ModuleOp) -> StimCompatibility:
     """
 
     for op in module.walk():
+        if isinstance(op, PreparationOp):
+            return StimCompatibility(ok=False, reason=f"STIM cannot prepare the state of {op.name}")
         if (
             isinstance(op, UnitaryGateOp)
             and not op.name.startswith("cliffords.")

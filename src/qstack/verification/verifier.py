@@ -8,9 +8,16 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Literal, Sequence
 
+from qstack.callbacks import resolve_callback
 from qstack.compilation import ArtifactError, CompilationResult, load_artifact, module_text, parse_module
-from qstack.verification.instruments import UnsupportedInstrument, case_instruments
-from qstack.verification.model import CircuitRule, Correction, InstrumentRule
+from qstack.verification.instruments import (
+    UnsupportedInstrument,
+    case_instruments,
+    default_branches,
+    selector_table,
+    uncovered_branch,
+)
+from qstack.verification.model import CircuitRule, Correction, InstrumentRule, Selection
 from qstack.verification.plugins import (
     BackendAttempt,
     CallbackObligation,
@@ -65,17 +72,53 @@ def _check_with_backends(
     return outcome, attempts
 
 
-def _case_detail(case: Correction, outcome: RuleResult) -> str:
+def _outcomes_text(outcomes: tuple[tuple[int, int], ...]) -> str:
+    return " and ".join(f"bit {bit} is {value}" for bit, value in outcomes)
+
+
+def _case_claim(case: Correction, selection: Selection) -> tuple[str, str]:
+    """What a case claims under its tag, and how its failure reads."""
+    if case.is_default:
+        if default_branches(selection) is None:
+            return "keeps the logical action on every noiseless branch", "does not keep the logical action"
+        return (
+            "keeps the logical action on every branch no other case claims",
+            "does not keep the logical action on a branch no other case claims",
+        )
+    when = f" when {_outcomes_text(case.outcomes)}" if case.outcomes else ""
     if case.fixes is None:
-        claim, failure = "keeps the logical action on every noiseless branch", "does not keep the logical action"
+        return f"keeps the logical action{when}", f"does not keep the logical action{when}"
+    qubit, pauli = case.fixes
+    return f"fixes {pauli} on qubit {qubit}{when}", f"does not fix {pauli} on qubit {qubit}{when}"
+
+
+def _check_case(
+    label: str,
+    case: Correction,
+    selection: Selection,
+    instruments: tuple[InstrumentRule, ...],
+    configured: Sequence[RuleBackend],
+    encoding_kind: str,
+) -> tuple[CaseResult, list[RuleResult], list[BackendAttempt]]:
+    """Check one case on every instrument its tag gives it; it holds if each does."""
+    claim, failure = _case_claim(case, selection)
+    outcomes: list[RuleResult] = []
+    attempts: list[BackendAttempt] = []
+    for instrument in instruments:
+        outcome, tried = _check_with_backends(instrument, "fixup", configured, encoding_kind)
+        outcomes.append(outcome)
+        attempts.extend(tried)
+    refuted = next((outcome for outcome in outcomes if outcome.status == "REFUTED"), None)
+    unsupported = next((outcome for outcome in outcomes if outcome.status == "UNSUPPORTED"), None)
+    if refuted is not None:
+        status, detail = "REFUTED", f"{failure}: {refuted.detail}"
+    elif unsupported is not None:
+        status, detail = "UNSUPPORTED", unsupported.detail
+    elif not instruments:
+        status, detail = "VERIFIED", "claims no branch: the other cases cover every value of the select's bits"
     else:
-        qubit, pauli = case.fixes
-        claim, failure = f"fixes {pauli} on qubit {qubit}", f"does not fix {pauli} on qubit {qubit}"
-    if outcome.status == "VERIFIED":
-        return claim
-    if outcome.status == "REFUTED":
-        return f"{failure}: {outcome.detail}"
-    return outcome.detail
+        status, detail = "VERIFIED", claim
+    return CaseResult(selection.symbol, label, case.kernel, status, detail), outcomes, attempts
 
 
 def _check_fixup(
@@ -83,49 +126,67 @@ def _check_fixup(
     configured: Sequence[RuleBackend],
     encoding_kind: str,
 ) -> tuple[RuleResult, list[BackendAttempt]]:
-    """Check each case of a fixup's select as its own select-free instrument.
+    """Check each case of a fixup's select on its own, under what its tag assumes.
 
-    The selector is opaque, so the rule holds only if every case it can return
-    keeps the logical action: an untagged case as it is, and a tagged case
-    right after the error it claims to fix.
+    The selector is opaque, so the rule holds only if every case keeps the
+    logical action under its tag, and the cases, by their tags alone, cover
+    every branch the select can take without noise.  What the selector must
+    return is read off the tags and reported as a classical obligation when
+    the tags determine it.
     """
     try:
         selection, instruments = case_instruments(rule)
+        uncovered = uncovered_branch(selection)
+        table = selector_table(selection)
     except UnsupportedInstrument as exc:
         result = RuleResult(rule.id, "structural", "UNSUPPORTED", str(exc))
         return result, [BackendAttempt.from_result(result)]
     cases: list[CaseResult] = []
     outcomes: list[RuleResult] = []
     attempts: list[BackendAttempt] = []
-    for label, instrument in instruments:
-        outcome, tried = _check_with_backends(instrument, rule.kind, configured, encoding_kind)
+    for label, case_rules in instruments:
+        case, checked, tried = _check_case(
+            label, selection.cases[label], selection, case_rules, configured, encoding_kind
+        )
+        cases.append(case)
+        outcomes.extend(checked)
         attempts.extend(tried)
-        outcomes.append(outcome)
-        case = selection.cases[label]
-        cases.append(CaseResult(selection.symbol, label, case.kernel, outcome.status, _case_detail(case, outcome)))
     refuted = [case.label for case in cases if case.status == "REFUTED"]
     details = {outcome.detail for outcome in outcomes}
     status: Status
-    if refuted:
+    if uncovered is not None:
+        bits = "".join(map(str, uncovered))
+        status, detail = "REFUTED", f"no case claims the branch where the select's bits are {bits}"
+    elif refuted:
         status, detail = "REFUTED", f"correction cases {', '.join(refuted)} were refuted"
     elif any(case.status == "UNSUPPORTED" for case in cases):
         status = "UNSUPPORTED"
         detail = details.pop() if len(details) == 1 else "one or more correction cases could not be checked"
     else:
-        status, detail = "VERIFIED", "every case keeps the logical action, after its error if it is tagged"
-    backends = tuple(dict.fromkeys(outcome.backend for outcome in outcomes))
+        status, detail = (
+            "VERIFIED",
+            "every case keeps the logical action under its tag, and the cases cover every branch",
+        )
+    backends = tuple(dict.fromkeys(outcome.backend for outcome in outcomes)) or ("structural",)
     versions = {outcome.backend_version for outcome in outcomes}
     covered = tuple(
         dict.fromkeys(
             kernel for outcome in outcomes if outcome.status == "VERIFIED" for kernel in outcome.covered_kernels
         )
     )
+    obligations = ()
+    if table:
+        identity = resolve_callback(selection.symbol)
+        obligations = (
+            CallbackObligation("selector", selection.symbol, identity.source, identity.implementation, table),
+        )
     result = RuleResult(
         rule.id,
         ", ".join(backends),
         status,
         detail,
         backend_version=versions.pop() if len(backends) == 1 and len(versions) == 1 else None,
+        obligations=obligations,
         cases=tuple(cases),
         covered_kernels=covered,
     )

@@ -20,7 +20,7 @@ Textual syntax in this document is the syntax the implementation actually parses
 
 This specification makes no claim about code distance, fault tolerance, faulty syndrome extraction, or a noise model.
 
-A select case may carry an _error tag_ that names the error the case is meant to correct (Section 4.3). It supports a local, noiseless correctness obligation: [`verification-design.md`](verification-design.md) checks the case with that error applied immediately before it. A future noisy design may give the tag a stronger meaning without changing the kernel/callback model below.
+A pass that introduces a select may _tag_ its cases in the witness, never in the IR: an _error tag_ names the error a case corrects, and an _outcome tag_ names the values of select bits on the branch a case is for. A tag supports a local, noiseless correctness obligation: [`verification-design.md`](verification-design.md) checks each case under what its tag assumes, an error tag with that error applied immediately before the case. A future noisy design may give tags a stronger meaning without changing the kernel/callback model below.
 
 ## 2. Module and kernel model
 
@@ -61,17 +61,20 @@ It names a `qstack.kernel`, supplies exactly its declared arguments, and yields 
 Other than its `qstack.return` terminator, a kernel body may contain only:
 
 1. a unitary operation from a registered external dialect;
-2. `qstack.alloc`, which takes no operands and gives one fresh qubit in `|0⟩`;
-3. `qstack.measure`;
-4. `qstack.decode`;
-5. `qstack.select`; and
-6. `qstack.call`.
+2. a preparation from a registered external dialect, which takes no operands and gives fresh qubits in a fixed state;
+3. `qstack.alloc`, which takes no operands and gives one fresh qubit in `|0⟩`;
+4. `qstack.measure`;
+5. `qstack.decode`;
+6. `qstack.select`; and
+7. `qstack.call`.
 
 No generic control flow, arithmetic, memory, or arbitrary MLIR operation is permitted. An allocated qubit is linear like any other (§3.1), so it must be consumed: a kernel cannot allocate a qubit and leave it unused. `qstack.alloc` does not touch host state. Classical computation is either an opaque callback boundary or belongs to a future, separately specified dialect.
 
-A unitary operation satisfies the `UnitaryGateOp` protocol, which exposes a `unitary()` method returning its matrix in standard operand order. A kernel can mix operations from registered dialects. The built-in dialects are `toy`, `cliffords`, `h2`, `atoms`, and `qec`. A unitary threads its qubit operands to successor results positionally, which is what lets the verifier follow a qubit along its chain.
+A unitary operation satisfies the `UnitaryGateOp` protocol, which exposes a `unitary()` method returning its matrix in standard operand order. A preparation satisfies the `PreparationOp` protocol, which exposes a `state()` method returning the state of its results in standard result order; like `qstack.alloc` it starts new wires, but in that state rather than `|0⟩`. A kernel can mix operations from registered dialects. The built-in dialects are `toy`, `cliffords`, `magic`, `h2`, `atoms`, and `qec`. A unitary threads its qubit operands to successor results positionally, which is what lets the verifier follow a qubit along its chain.
 
-The `qec` dialect defines `syndrome_extraction`, a one-qubit identity unitary in the ideal logical semantics. The `inject_syndrome_extraction` pass inserts it after allocation and on each qubit output of a gate. A code lowering implements each extraction with its own stabilizer measurements, followed by the correction the syndrome selects. The syndrome bits stay inside that implementation. No separate recovery precedes measurement, because the code's decoder corrects the measured bits.
+The `magic` dialect holds non-Clifford gates and the magic states that inject them: the gate `magic.t` and the preparation `magic.t_state`, which gives `T|+⟩`. A program that includes `cliffords` and `magic` is a Clifford+T program. Its include declares only `t`, so programs write the gate and only passes create the state. The `lower_t_injection` pass implements each `magic.t` with a `magic.t_state`, a `cx`, a measurement, and a select between no correction and an `s`.
+
+The `qec` dialect defines `syndrome_extraction`, a one-qubit identity unitary in the ideal logical semantics, and `factory`, a preparation. An encoding pass emits `qec.factory` for a preparation it cannot build, such as `magic.t_state`: the operation names the logical preparation, spells out the code's stabilizers and logical operators, and prepares the encoding of the named preparation's state on one bundle per logical result. A later pass can implement it with gates: `lower_factories` builds any factory from the named preparation on one fresh qubit per logical result, `n − 1` more fresh qubits, and the code's encoder in `cliffords` gates, which stim synthesizes from the stabilizers and logical operators the factory spells out. The preparation itself stays on one qubit for the instruction-set lowering: `lower_cliffords_to_atoms` builds `magic.t_state` from `sx` and `rz(3π/4)`. The `inject_syndrome_extraction` pass inserts it after allocation and on each qubit output of a gate. A code lowering implements each extraction with its own stabilizer measurements, followed by the correction the syndrome selects. The syndrome bits stay inside that implementation. No separate recovery precedes measurement, because the code's decoder corrects the measured bits.
 
 ### 2.4 Structural rules
 
@@ -161,12 +164,12 @@ builtin.module {
 
 ```text
 %results... = qstack.select @selector(%bits...) [%case_args...]
-    {label [tag] = @kernel, ...} : (case-argument-types) -> (case-result-types)
+    {label = @kernel, ...} : (case-argument-types) -> (case-result-types)
 ```
 
 The selector consumes bit operands and returns one of its finite case labels. The selected case kernel is invoked directly with `%case_args...`.
 
-A label may carry an error tag, written between the label and `=`: `"0" #qstack.fixes<0, X> = @fix` claims that `@fix` undoes a Pauli X on case argument 0. A tag names one of X, Y, or Z and one qubit case argument; validation rejects a tag on a label the select does not have or on an argument that is not a qubit. Tags do not affect execution. A compiler pass adds them to the cases of the selects it introduces, and verification reads them.
+What a case is for is not part of the IR. A pass that introduces a select tags its cases on the rule of the claim that introduces it, in the witness ([`verification-design.md`](verification-design.md) Section 3.2): a tag describes that one rewrite, so later passes never see it and never have to keep or drop it. Tags do not affect execution.
 
 Bit operands are positional and their count must match the selector's declared arity. The runtime delivers them to the host callback as one tuple, exactly as it does for a decoder. Every case names a `qstack.kernel` whose declared inputs match `%case_args...` and whose declared results match the select's results, so the select has one known result signature. The callback cannot synthesize a new kernel at runtime. This closed case menu is a validation boundary: the verifier can inspect every quantum behavior the callback may select, while the callback may choose only among those already validated kernels.
 
@@ -196,7 +199,7 @@ A callback introduced by a pass must use a declaration, use, and callback source
 
 Executable-IR verification and pass verification are separate checks. The former validates one closed module structurally. The latter checks a source module, target module, and pass-produced witness together, and returns VERIFIED, VERIFIED MODULO CLASSICAL OBLIGATIONS, REFUTED, or UNSUPPORTED.
 
-A witness records the pass's encoding isometry, the rules the pass applied, and the claims of each kernel. A rule is a pair of small source and target patterns; a claim applies one rule at one place in a kernel. The claims of a kernel form a claim graph that must expand, with the rules' source patterns, into the source kernel and, with their target patterns, into the target kernel, so every node is accounted for by exactly one claim. Rules come in a closed but extensible set of kinds: identity and widening rules are checked syntactically, inline rules by graph matching, and gate, identity insertion, and allocation rules by circuit checks through the encoding. Measurement and fixup rules derive a classical obligation for the decoder or selector they introduce. Each source-target kernel pair is checked independently, and the local results compose through calls to the claim about `@main`. Rewrites outside this rule vocabulary are unsupported rather than accepted by whole-program guessing, while claims that fail to expand into either kernel refute the witness. The complete contract, including its known limitations, is specified in [`verification-design.md`](verification-design.md).
+A witness records the pass's encoding isometry, the rules the pass applied, and the claims of each kernel. A rule is a pair of small source and target patterns; a claim applies one rule at one place in a kernel. The claims of a kernel form a claim graph that must expand, with the rules' source patterns, into the source kernel and, with their target patterns, into the target kernel, so every node is accounted for by exactly one claim. Rules come in a closed but extensible set of kinds, and the pass names the kind of each rule it applies: identity and widening rules are checked syntactically, inline rules by graph matching, gate, identity insertion, and allocation rules by circuit checks through the encoding, and preparation rules by comparing the state their circuit prepares with the preparation's. Measurement and fixup rules derive a classical obligation for the decoder or selector they introduce. Each source-target kernel pair is checked independently, and the local results compose through calls to the claim about `@main`. Rewrites outside this rule vocabulary are unsupported rather than accepted by whole-program guessing, while claims that fail to expand into either kernel refute the witness. The complete contract, including its known limitations, is specified in [`verification-design.md`](verification-design.md).
 
 ## 5. Example: repeat until one
 
@@ -241,7 +244,7 @@ The following parts of this design are implemented:
 - **Executable-IR validation.** `qstack.validation.validate_module` checks xDSL well-formedness and enforces the current structural, linearity, declaration, and signature-compatibility rules.
 - **Runtime.** A `Machine(num_qubits=..., registry=..., seed=..., noise=..., qpu=...)` evaluates modules through `single_shot(module)` and `eval(module, shots=...)`. One machine can run multiple programs against its callback registry and physical-qubit budget. When `qpu` is omitted, it selects and caches a statevector or Stim backend per evaluated program; an explicit backend fixes that choice for the machine.
 - **Surface language.** QSTACKQASM is a parsed surface syntax with `extern selector`/`extern` declarations, `switch`/`case` continuations, and per-ISA `.inc` includes; it lowers to the IR above.
-- **Fresh-construction passes.** Lowering and optimization passes construct new kernels from explicit source-to-target SSA mappings. Lowering handlers replace one source operation at a time, the Clifford peephole optimizer handles small multi-operation regions, and the QEC scheduler inserts identities on live qubit wires.
+- **Fresh-construction passes.** Lowering and optimization passes construct new kernels from explicit source-to-target SSA mappings. Lowering handlers replace one source operation at a time, the Clifford peephole optimizer handles small multi-operation regions, and the QEC scheduler inserts identities on live qubit wires. Each replacement names the rule it applies. A handler's lowering is a gate rule unless the handler names another kind, and the built-in lowerings name theirs: a copy is an identity rule, and under an encoding an allocation, a measurement, and a call, select, or return with qubit ports get allocation, measurement, and widening rules.
 - **Pass provenance.** Each successful pass records its stable identifier in
   `qstack.pass_history`; its global position determines generated callback and
   helper namespaces.

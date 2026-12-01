@@ -9,6 +9,8 @@ from qstack.compilation import CompilationResult
 from qstack.dialect import BitType, QubitType
 from qstack.dialect.cliffords import CxOp, HOp
 from qstack.dialect.core import AllocOp, CallOp, DecodeOp, DecoderOp, KernelOp, MeasureOp, ReturnOp
+from qstack.passes import inline
+from qstack.passes.contracts import Replacement
 from qstack.passes.inline import InlineCalls
 from qstack.verification import verify
 
@@ -28,12 +30,20 @@ def _program():
     measure = MeasureOp(operand=cx.results[0])
     decode = DecodeOp(callee="log", bit_operands=[measure.result])
     worker.add_ops([fresh, cx, measure, decode, ReturnOp(operands=[cx.results[1], decode.result])])
-    helper = KernelOp("worker", input_types=[QubitType()], result_types=[QubitType(), BitType()], region=Region([worker]))
+    helper = KernelOp(
+        "worker", input_types=[QubitType()], result_types=[QubitType(), BitType()], region=Region([worker])
+    )
     main, qubit = _main_block()
     call = CallOp("worker", [qubit], [QubitType(), BitType()])
     last = MeasureOp(operand=call.results[0])
     main.add_ops([call, last, ReturnOp(operands=[last.result, call.results[1]])])
-    return ModuleOp([DecoderOp("log", 1), helper, KernelOp("main", input_types=[], result_types=[BitType(), BitType()], region=Region([main]))])
+    return ModuleOp(
+        [
+            DecoderOp("log", 1),
+            helper,
+            KernelOp("main", input_types=[], result_types=[BitType(), BitType()], region=Region([main])),
+        ]
+    )
 
 
 def test_inline_copies_callback_body_and_fresh_allocations(tmp_path):
@@ -49,7 +59,8 @@ def test_inline_copies_callback_body_and_fresh_allocations(tmp_path):
     report = verify(CompilationResult.load(result.artifact_path), backends=())
     assert report.status == "VERIFIED"
     assert {item.kernel: item.status for item in report.kernels} == {
-        "worker": "VERIFIED", "main": "VERIFIED",
+        "worker": "VERIFIED",
+        "main": "VERIFIED",
     }
 
 
@@ -64,11 +75,13 @@ def test_inline_source_is_the_original_callee_even_when_callee_is_also_inlined()
     call = CallOp("worker", [qubit], [QubitType()])
     m = MeasureOp(operand=call.results[0])
     main.add_ops([call, m, ReturnOp(operands=[m.result])])
-    source = ModuleOp([
-        KernelOp("leaf", input_types=[QubitType()], result_types=[QubitType()], region=Region([leaf])),
-        KernelOp("worker", input_types=[QubitType()], result_types=[QubitType()], region=Region([worker])),
-        KernelOp("main", input_types=[], result_types=[BitType()], region=Region([main])),
-    ])
+    source = ModuleOp(
+        [
+            KernelOp("leaf", input_types=[QubitType()], result_types=[QubitType()], region=Region([leaf])),
+            KernelOp("worker", input_types=[QubitType()], result_types=[QubitType()], region=Region([worker])),
+            KernelOp("main", input_types=[], result_types=[BitType()], region=Region([main])),
+        ]
+    )
     result = InlineCalls().run(CompilationResult.from_module(source))
     assert verify(result, backends=()).status == "VERIFIED"
     rule = next(rule for rule in result.witness.rules if rule.kind == "inline" and rule.callee == "worker")
@@ -82,10 +95,12 @@ def test_inline_handles_empty_forwarding_callee():
     call = CallOp("id", [qubit], [QubitType()])
     m = MeasureOp(operand=call.results[0])
     main.add_ops([call, m, ReturnOp(operands=[m.result])])
-    source = ModuleOp([
-        KernelOp("id", input_types=[QubitType()], result_types=[QubitType()], region=Region([worker])),
-        KernelOp("main", input_types=[], result_types=[BitType()], region=Region([main])),
-    ])
+    source = ModuleOp(
+        [
+            KernelOp("id", input_types=[QubitType()], result_types=[QubitType()], region=Region([worker])),
+            KernelOp("main", input_types=[], result_types=[BitType()], region=Region([main])),
+        ]
+    )
     result = InlineCalls().run(CompilationResult.from_module(source))
     assert verify(result, backends=()).status == "VERIFIED"
     assert not next(rule for rule in result.witness.rules if rule.kind == "inline").target.operations
@@ -100,10 +115,12 @@ def test_recursive_inlining_is_one_layer():
     call = CallOp("worker", [qubit], [QubitType()])
     measure = MeasureOp(operand=call.results[0])
     main.add_ops([call, measure, ReturnOp(operands=[measure.result])])
-    source = ModuleOp([
-        KernelOp("worker", input_types=[QubitType()], result_types=[QubitType()], region=Region([worker])),
-        KernelOp("main", input_types=[], result_types=[BitType()], region=Region([main])),
-    ])
+    source = ModuleOp(
+        [
+            KernelOp("worker", input_types=[QubitType()], result_types=[QubitType()], region=Region([worker])),
+            KernelOp("main", input_types=[], result_types=[BitType()], region=Region([main])),
+        ]
+    )
     result = InlineCalls().run(CompilationResult.from_module(source))
     assert verify(result, backends=()).status == "VERIFIED"
     assert sum(isinstance(op, CallOp) for op in result.module.walk()) == 2
@@ -118,3 +135,19 @@ def test_inline_rejects_forged_callee_rule(tmp_path):
     report = verify(forged, backends=())
     assert report.status == "REFUTED"
     assert any("inline source" in rule.detail for rule in report.rules)
+
+
+def test_the_pass_names_the_rule_and_the_rule_check_decides(monkeypatch):
+    # The builder takes the kind the pass names, so an inlined call claimed as an
+    # identity is refuted by the identity check itself.
+    def misnamed(*args, kind, **kwargs):
+        return Replacement(*args, kind="identity" if kind == "inline" else kind, **kwargs)
+
+    monkeypatch.setattr(inline, "Replacement", misnamed)
+    result = InlineCalls().run(_program())
+    (rule,) = (rule for rule in result.witness.rules if rule.source.operations[0].name == "qstack.call")
+    assert rule.kind == "identity"
+    report = verify(result, backends=())
+    assert report.status == "REFUTED"
+    (verdict,) = (item for item in report.rules if item.rule == rule.id)
+    assert verdict.detail == "identity rule must pair the same single operation"

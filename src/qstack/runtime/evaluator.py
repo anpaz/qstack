@@ -14,13 +14,14 @@ from qstack.dialect.core import (
     DecodeOp,
     KernelOp,
     MeasureOp,
+    PreparationOp,
     ReturnOp,
     SelectOp,
     UnitaryGateOp,
 )
 from qstack.runtime.cpu import CPU
 from qstack.runtime.noise import NoiseChannel
-from qstack.runtime.qpu import GateApplication, QPU, QPUProtocol
+from qstack.runtime.qpu import GateApplication, PreparationApplication, QPU, QPUProtocol
 from qstack.runtime.registry import CallbackRegistry
 from qstack.validation import validate_module
 
@@ -43,11 +44,7 @@ class ModuleEvaluator:
         self._module = module
         self._qpu = qpu if qpu is not None else QPU(num_qubits, seed=seed, noise=noise)
         self._cpu = cpu if cpu is not None else CPU(registry)
-        self._kernels = {
-            op.sym_name.data: op
-            for op in module.body.ops
-            if isinstance(op, KernelOp)
-        }
+        self._kernels = {op.sym_name.data: op for op in module.body.ops if isinstance(op, KernelOp)}
 
     def run_main(self) -> list[int]:
         """Run ``qstack.kernel @main`` from fresh quantum/classical state."""
@@ -81,6 +78,12 @@ class ModuleEvaluator:
             return
         if isinstance(op, AllocOp):
             env[op.result] = self._qpu.allocate()
+            return
+        if isinstance(op, PreparationOp):
+            qubits = tuple(self._qpu.allocate() for _ in op.results)
+            self._qpu.prepare(PreparationApplication(op=op, qubits=qubits))
+            for result, qubit in zip(op.results, qubits, strict=True):
+                env[result] = qubit
             return
         if isinstance(op, MeasureOp):
             env[op.result] = self._qpu.measure(env.pop(op.qubit))

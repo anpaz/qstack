@@ -60,15 +60,22 @@ class InlineCalls:
                         emitted.append(copied)
                         local.update(zip(instruction.results, copied.results, strict=True))
                     outputs = tuple(local[value] for value in body[-1].operands)
+                    kind = "inline"
                 else:
                     copied = op.clone(value_mapper=values)
                     emitted = [copied]
                     outputs = tuple(copied.results)
+                    kind = "identity"
                 pairs = tuple(zip(op.results, outputs, strict=True))
-                records.append(Replacement((op,), tuple(emitted), inputs, pairs))
+                records.append(Replacement((op,), tuple(emitted), inputs, pairs, kind=kind))
                 block.add_ops(emitted)
                 values.update(pairs)
-            target = KernelOp(kernel.sym_name.data, input_types=kernel.input_types, result_types=kernel.declared_result_types, region=Region([block]))
+            target = KernelOp(
+                kernel.sym_name.data,
+                input_types=kernel.input_types,
+                result_types=kernel.declared_result_types,
+                region=Region([block]),
+            )
             target.attributes.update(kernel.attributes)
             target.location = kernel.location
             target_ops.append(target)

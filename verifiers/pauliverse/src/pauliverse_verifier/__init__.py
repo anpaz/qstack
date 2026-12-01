@@ -164,13 +164,33 @@ class _RandomMeasurement(Exception):
     pass
 
 
+class _ImpossibleBranch(Exception):
+    """A measurement fixed to an outcome it cannot have."""
+
+
 def _run(sim, operations, width, samples):
-    """Apply an instrument's gates and measurements; there are no selects to resolve."""
+    """Apply an instrument's gates and measurements; there are no selects to resolve.
+
+    A measurement with a fixed ``outcome`` keeps only the branch where it gives
+    that value.  A random one is steered there without branching; a
+    deterministic one with the other value makes the branch impossible.
+    """
     outcomes = []
     random_index = 0
     for op in operations:
         if "matrix" in op:
             _apply_gate(sim, op, range(width))
+        elif "state" in op:
+            raise ValueError(f"{op['name']} prepares a state outside the stabilizer formalism")
+        elif "wire" in op and op.get("outcome") is not None:
+            fixed = op["outcome"]
+            if fixed not in (0, 1):
+                raise ValueError("a fixed measurement outcome must be 0 or 1")
+            pauli = SparsePauli(f"{'-' if fixed else ''}Z_{op['wire']}")
+            outcome = sim.measure(pauli)
+            if int(sim.outcome_vector[outcome] ^ bool(fixed)) != fixed:
+                raise _ImpossibleBranch
+            outcomes.append(fixed)
         elif "wire" in op:
             # A signed observable and a zero sample select the desired
             # eigenstate. Deterministic results still return their true bit.
@@ -202,6 +222,8 @@ def _branches(start, target):
             outcomes = _run(sim, target["operations"], target["width"], samples)
         except _RandomMeasurement:
             pending.extend(((*samples, True), (*samples, False)))
+        except _ImpossibleBranch:
+            continue
         else:
             yield sim, refs, outcomes
 

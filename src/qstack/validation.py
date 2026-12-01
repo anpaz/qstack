@@ -20,6 +20,7 @@ from qstack.dialect.core import (
     DecoderOp,
     KernelOp,
     MeasureOp,
+    PreparationOp,
     QubitType,
     ReturnOp,
     SelectOp,
@@ -67,12 +68,16 @@ def _linear_values(kernel: KernelOp) -> Iterable[SSAValue]:
 
 def _check_kernel_body_ops(kernel: KernelOp) -> None:
     block = kernel.body.blocks[0]
-    allowed = (UnitaryGateOp, AllocOp, MeasureOp, DecodeOp, SelectOp, CallOp, ReturnOp)
+    allowed = (UnitaryGateOp, PreparationOp, AllocOp, MeasureOp, DecodeOp, SelectOp, CallOp, ReturnOp)
     for op in block.ops:
         if not isinstance(op, allowed):
             raise LinearityError(f"kernel @{kernel.sym_name.data} contains forbidden operation {op.name}")
         if op.regions:
             raise LinearityError(f"kernel @{kernel.sym_name.data} contains nested region operation {op.name}")
+        if isinstance(op, PreparationOp) and (
+            op.operands or not op.results or any(not isinstance(value.type, QubitType) for value in op.results)
+        ):
+            raise LinearityError(f"preparation {op.name} must take no operands and return fresh qubits")
         if isinstance(op, MeasureOp) and not isinstance(op.qubit.type, QubitType):
             raise LinearityError("qstack.measure operand is not a qubit")
         if isinstance(op, (DecodeOp, SelectOp)) and any(
@@ -109,9 +114,7 @@ def _check_callback_declaration(op: SelectorOp | DecoderOp) -> None:
     if isinstance(op, DecoderOp) and op.input_count == 0:
         raise LinearityError(f"decoder @{op.sym_name.data} must accept at least one bit")
     if "source" in op.attributes:
-        raise LinearityError(
-            f"callback @{op.sym_name.data} must encode its source in its symbol"
-        )
+        raise LinearityError(f"callback @{op.sym_name.data} must encode its source in its symbol")
     try:
         resolve_callback(op.sym_name.data)
     except ValueError as exc:
@@ -124,7 +127,9 @@ def _check_call(op: CallOp, kernels: dict[str, KernelOp]) -> None:
     if kernel is None:
         raise LinearityError(f"qstack.call references unknown kernel @{name}")
     _check_same_types(_type_list(op.arguments), kernel.input_types, f"qstack.call @{name} has wrong argument types")
-    _check_same_types(_type_list(op.results), kernel.declared_result_types, f"qstack.call @{name} has wrong result types")
+    _check_same_types(
+        _type_list(op.results), kernel.declared_result_types, f"qstack.call @{name} has wrong result types"
+    )
 
 
 def _check_decode(op: DecodeOp, decoders: dict[str, DecoderOp]) -> None:
@@ -179,12 +184,9 @@ def validate_module(module: ModuleOp) -> None:
 
     history = module.attributes.get(PASS_HISTORY_ATTR)
     if history is not None and (
-        not isinstance(history, ArrayAttr)
-        or any(not isinstance(entry, StringAttr) for entry in history)
+        not isinstance(history, ArrayAttr) or any(not isinstance(entry, StringAttr) for entry in history)
     ):
-        raise LinearityError(
-            f"module attribute {PASS_HISTORY_ATTR!r} must be an array of strings"
-        )
+        raise LinearityError(f"module attribute {PASS_HISTORY_ATTR!r} must be an array of strings")
 
     top_level = list(module.body.ops)
     allowed = (KernelOp, SelectorOp, DecoderOp)

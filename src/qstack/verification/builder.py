@@ -7,15 +7,13 @@ import json
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Mapping, Sequence
 
-from xdsl.dialects.builtin import DenseArrayBase, ModuleOp, i32
-from xdsl.ir import BlockArgument, Operation, OpResult, SSAValue
-from xdsl.irdl import AttrSizedOperandSegments
+from xdsl.dialects.builtin import ModuleOp
+from xdsl.ir import BlockArgument, OpResult, SSAValue
 
-from qstack.dialect.core import AllocOp, CallOp, KernelOp, MeasureOp, ReturnOp, SelectOp, UnitaryGateOp
+from qstack.dialect.core import CallOp, KernelOp
 from qstack.encoding import Encoding
-from qstack.verification.witness_check import _KernelSide, _pattern_at, _callback_sources
+from qstack.verification.witness_check import _KernelSide, _pattern_at, _callback_sources, _pattern_sources
 from qstack.verification.model import Claim, Edge, KernelBoundary, Rule, ValueRef, Witness
-from qstack.verification.patterns import has_qubits
 
 if TYPE_CHECKING:
     from qstack.passes.contracts import Replacement
@@ -40,19 +38,6 @@ def _ref(value: SSAValue, side: _KernelSide) -> ValueRef:
     raise TypeError("replacement references an unsupported SSA value")
 
 
-def _widening_properties_match(source: Operation, target: Operation, encoding: Encoding) -> bool:
-    if not isinstance(source, SelectOp):
-        return source.properties == target.properties
-
-    expected = dict(source.properties)
-    # The selector bits stay scalar, while its case arguments follow the encoding.
-    case_types = encoding.map_types(tuple(value.type for value in source.case_arguments))
-    expected[AttrSizedOperandSegments.attribute_name] = DenseArrayBase.from_list(
-        i32, [len(source.bit_operands), len(case_types)]
-    )
-    return expected == target.properties
-
-
 def witness_from_replacements(
     source: ModuleOp,
     target: ModuleOp,
@@ -60,14 +45,18 @@ def witness_from_replacements(
     *,
     encoding: Encoding,
 ) -> Witness:
-    """Normalize checked replacement records into reusable rules and a claim graph."""
+    """Normalize checked replacement records into reusable rules and a claim graph.
+
+    Each rule takes the kind its replacement names; the builder never guesses
+    a kind from the shape of the replacement.
+    """
     source_kernels, target_kernels = _kernels(source), _kernels(target)
     if not source_kernels.keys() <= target_kernels.keys() or replacements.keys() != source_kernels.keys():
         raise ValueError("replacement records must pair every source kernel with a target kernel")
     introduced_kernels = tuple(name for name in target_kernels if name not in source_kernels)
 
     all_claims: list[Claim] = []
-    source_hosts, target_hosts = _callback_sources(source), _callback_sources(target)
+    source_hosts, target_hosts = _callback_sources(source), _pattern_sources(source, target)
     all_edges: list[Edge] = []
     all_boundaries: list[KernelBoundary] = []
     all_rules: dict[str, Rule] = {}
@@ -110,52 +99,16 @@ def witness_from_replacements(
             provisional = Claim(node_id, kernel_name, "", source_ops, target_ops, inputs, outputs)
             old_pattern = _pattern_at(provisional, old_side, local_edges, "source", source_hosts)
             new_pattern = _pattern_at(provisional, new_side, local_edges, "target", target_hosts)
+            kind = replacement.kind
             source_op = replacement.source_operations[0] if len(source_ops) == 1 else None
-            callee = None
-            if (
-                old_pattern == new_pattern
-                and len(old_pattern.operations) == 1
-                and (encoding.is_identity or not has_qubits(old_pattern))
-            ):
-                kind = "identity"
-            elif encoding.is_identity and isinstance(source_op, CallOp):
-                kind = "inline"
-                callee = source_op.callee.root_reference.data
-            elif (
-                not source_ops
-                and target_ops
-                and all(isinstance(op, UnitaryGateOp) for op in replacement.target_operations)
-            ):
-                kind = "identity_insertion"
-            elif all(
-                isinstance(op, UnitaryGateOp)
-                for op in (
-                    *replacement.source_operations,
-                    *replacement.target_operations,
-                )
-            ):
-                kind = "gate"
-            elif not encoding.is_identity and isinstance(source_op, AllocOp):
-                kind = "allocation"
-            elif not encoding.is_identity and isinstance(source_op, MeasureOp):
-                kind = "measurement"
-            elif (
-                # A gate-only source; an empty one is a claim against the identity.
-                all(isinstance(op, UnitaryGateOp) for op in replacement.source_operations)
-                and any(isinstance(op, SelectOp) for op in replacement.target_operations)
-            ):
-                kind = "fixup"
-            elif (
-                not encoding.is_identity
-                and isinstance(source_op, (CallOp, ReturnOp, SelectOp))
-                and len(target_ops) == 1
-                and source_op.name == replacement.target_operations[0].name
-                and _widening_properties_match(source_op, replacement.target_operations[0], encoding)
-            ):
-                kind = "widening"
-            else:
-                kind = "unsupported"
+            # An inline rule names the callee whose body it copies.
+            callee = (
+                source_op.callee.root_reference.data if kind == "inline" and isinstance(source_op, CallOp) else None
+            )
             definition = {"kind": kind, "callee": callee, "source": asdict(old_pattern), "target": asdict(new_pattern)}
+            case_tags = tuple(sorted(replacement.case_tags, key=lambda tag: tag.label))
+            if case_tags:
+                definition["case_tags"] = [asdict(tag) for tag in case_tags]
             if not encoding.is_identity:
                 definition["encoding"] = asdict(encoding)
             payload = json.dumps(
@@ -165,7 +118,7 @@ def witness_from_replacements(
                 allow_nan=False,
             )
             rule_id = "rule-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
-            all_rules.setdefault(rule_id, Rule(rule_id, old_pattern, new_pattern, kind, callee))
+            all_rules.setdefault(rule_id, Rule(rule_id, old_pattern, new_pattern, kind, callee, case_tags))
             all_claims.append(Claim(node_id, kernel_name, rule_id, source_ops, target_ops, inputs, outputs))
         all_edges.extend(local_edges.values())
 

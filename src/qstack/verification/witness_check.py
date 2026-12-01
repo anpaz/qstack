@@ -6,8 +6,10 @@ from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from xdsl.dialects.builtin import ModuleOp
+from xdsl.context import Context
+from xdsl.dialects.builtin import ModuleOp, SymbolRefAttr
 from xdsl.ir import Operation, SSAValue
+from xdsl.parser import Parser
 
 from qstack.callbacks import resolve_callback
 from qstack.dialect.core import DecoderOp, KernelOp, SelectorOp
@@ -119,6 +121,21 @@ def _pattern_at(
         raise WitnessError(f"{claim.id}: {projection} pattern: {exc}") from exc
 
 
+def _fixup_selectors(rules) -> set[str]:
+    """The selectors named by the selects in fixup rules' target patterns."""
+    selectors = set()
+    for rule in rules:
+        if rule.kind != "fixup":
+            continue
+        for op in rule.target.operations:
+            callee = dict(op.properties).get("callee") if op.name == "qstack.select" else None
+            if callee is not None:
+                reference = Parser(Context(), callee).parse_attribute()
+                if isinstance(reference, SymbolRefAttr):
+                    selectors.add(reference.root_reference.data)
+    return selectors
+
+
 def _callback_sources(module: ModuleOp) -> dict[str, set[str]]:
     kernels = _kernels(module)
     uses: dict[str, set[str]] = {name: set() for name in kernels}
@@ -133,6 +150,24 @@ def _callback_sources(module: ModuleOp) -> dict[str, set[str]]:
                 uses[name] = discovered
                 changed = True
     return uses
+
+
+def _existing_sources(module: ModuleOp) -> set[str]:
+    """The callback sources the module's callback declarations belong to."""
+    return {resolve_callback(name).source for name in _declarations(module)}
+
+
+def _pattern_sources(source_module: ModuleOp, target_module: ModuleOp) -> dict[str, set[str]]:
+    """The callback sources each target kernel reaches, as target patterns list them.
+
+    A source the pass introduces has no uses in the source module, so there is
+    no order of its uses to keep.  A target pattern lists it only on the
+    operation that invokes it, such as a fixup's ``select``, never on a call or
+    select that reaches it through a callee.  The host-wire checks read every
+    source from the target module instead.
+    """
+    existing = _existing_sources(source_module)
+    return {name: used & existing for name, used in _callback_sources(target_module).items()}
 
 
 def _host_sequence(
@@ -226,8 +261,7 @@ def check_witness_structure(
     source_declarations, target_declarations = _declarations(source_module), _declarations(target_module)
     _require(source_declarations.keys() <= target_declarations.keys(), "source callback declaration removed")
     added = target_declarations.keys() - source_declarations.keys()
-    _require(not added or encoded, "callback declarations changed without a claim")
-    existing_sources = {resolve_callback(name).source for name in source_declarations}
+    existing_sources = _existing_sources(source_module)
     for name in added:
         _require(resolve_callback(name).source not in existing_sources, f"@{name}: callback source is not fresh")
     for name, old in source_declarations.items():
@@ -237,6 +271,11 @@ def check_witness_structure(
             f"callback declaration @{name} changed",
         )
     rules = _unique(witness.rules, "rule")
+    # Without an encoding, only a fixup can introduce a callback: the selector of its select.
+    _require(
+        not added or encoded or added <= _fixup_selectors(rules.values()),
+        "callback declarations changed without a claim",
+    )
     claims = _unique(witness.claims, "claim")
     edges = _unique(witness.edges, "edge")
     _require(
@@ -250,6 +289,7 @@ def check_witness_structure(
     _require(all(claim.kernel in source_kernels for claim in claims.values()), "claim names unknown kernel")
     _require(all(edge.kernel in source_kernels for edge in edges.values()), "edge names unknown kernel")
     source_hosts, target_hosts = _callback_sources(source_module), _callback_sources(target_module)
+    pattern_hosts = _pattern_sources(source_module, target_module)
 
     def check_kernel(name: str, old_kernel: KernelOp) -> None:
         new_kernel = target_kernels[name]
@@ -293,7 +333,7 @@ def check_witness_structure(
             consumers.update(claim.inputs)
             for projection, side, host_uses in (
                 ("source", old_side, source_hosts),
-                ("target", new_side, target_hosts),
+                ("target", new_side, pattern_hosts),
             ):
                 for index in getattr(claim, projection + "_ops"):
                     _require(
@@ -320,7 +360,7 @@ def check_witness_structure(
         )
         old_hosts = _host_sequence(old_kernel, coverage["source"], rules, source_hosts, source_side=True)
         new_hosts = _host_sequence(new_kernel, coverage["target"], rules, target_hosts, source_side=False)
-        if encoded:
+        if encoded or added:
             # Separate dependencies of the target from the host wires shared with the source.
             _check_acyclic(local_claims, boundaries[name].inputs, new_hosts)
             new_hosts = {host: seq for host, seq in new_hosts.items() if host in existing_sources}

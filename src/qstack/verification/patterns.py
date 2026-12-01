@@ -8,7 +8,7 @@ from typing import Mapping, Sequence
 from xdsl.ir import Operation, SSAValue
 
 from qstack.callbacks import resolve_callback
-from qstack.dialect.core import CallOp, DecodeOp, SelectOp, UnitaryGateOp
+from qstack.dialect.core import CallOp, DecodeOp, PreparationOp, SelectOp, UnitaryGateOp
 from qstack.verification.model import Circuit, Gate, Pattern, PatternOp, ValueRef
 
 QUBIT = "!qstack.qubit"
@@ -110,7 +110,7 @@ def extract_pattern(
             operands = tuple(refs[value] for value in op.operands)
         except KeyError as exc:
             raise ValueError("pattern operand is outside its boundary") from exc
-        gate = Gate.from_op(op, ()) if isinstance(op, UnitaryGateOp) else None
+        gate = Gate.from_op(op, ()) if isinstance(op, (UnitaryGateOp, PreparationOp)) else None
         operations.append(
             PatternOp(
                 op.name,

@@ -10,6 +10,7 @@ from xdsl.irdl import AttrSizedOperandSegments
 from xdsl.parser import Parser
 
 from qstack.dialect.core import KernelOp
+from qstack.dialect.qec import FactoryOp
 from qstack.encoding import Encoding
 from qstack.verification.instruments import UnsupportedInstrument, project_instrument
 from qstack.verification.model import CircuitRule, InstrumentRule, Pattern, Rule, ValueRef
@@ -18,7 +19,7 @@ from qstack.verification.plugins import RuleResult
 from qstack.verification.witness_check import _callback_sources
 
 
-def _widen(pattern: Pattern, width: int, target_hosts: tuple[str, ...]) -> Pattern:
+def _widen(pattern: Pattern, width: int) -> Pattern:
     (op,) = pattern.operations
 
     def expand(types: tuple[str, ...], *, arguments: bool):
@@ -50,9 +51,46 @@ def _widen(pattern: Pattern, width: int, target_hosts: tuple[str, ...]) -> Patte
         properties = tuple(sorted(props.items()))
     return Pattern(
         inputs,
-        (replace(op, operands=operands, result_types=result_types, properties=properties, hosts=target_hosts),),
+        (replace(op, operands=operands, result_types=result_types, properties=properties),),
         outputs,
     )
+
+
+def _is_preparation(pattern: Pattern) -> bool:
+    """Whether a pattern is one preparation: an operation with a state and no operands."""
+    return (
+        len(pattern.operations) == 1 and pattern.operations[0].gate is not None and not pattern.operations[0].operands
+    )
+
+
+def _encoded_preparation(rule: Rule, encoding: Encoding) -> RuleResult:
+    """Check that a preparation became the encoded state it names, under the step's encoding.
+
+    ``qec.factory`` prepares the encoding of the state its named
+    preparation prepares, so the rule holds when the target names the source
+    preparation, spells out the step's encoding, and returns one bundle per
+    logical result, in order.
+    """
+    (old,) = rule.source.operations
+    if (
+        encoding.is_identity
+        or rule.callee is not None
+        or old.properties
+        or any(typ != QUBIT for typ in old.result_types)
+        or len(rule.target.operations) != 1
+    ):
+        return RuleResult(rule.id, "structural", "REFUTED", "widening requires one preparation under an encoding")
+    new = rule.target.operations[0]
+    encoded = FactoryOp(old.name, encoding, len(old.result_types))
+    properties = tuple((name, str(value)) for name, value in sorted(encoded.properties.items()))
+    widened = _widen(rule.source, encoding.physical_qubits)
+    (op,) = widened.operations
+    expected = replace(widened, operations=(replace(op, name=encoded.name, properties=properties, gate=new.gate),))
+    if new.gate is None or rule.target != expected:
+        return RuleResult(
+            rule.id, "structural", "REFUTED", "widening does not encode the preparation under the step's encoding"
+        )
+    return RuleResult(rule.id, "structural", "VERIFIED", "preparation encoded under the step's encoding")
 
 
 def _circuit_rule(rule: Rule, encoding: Encoding) -> CircuitRule | RuleResult:
@@ -81,6 +119,8 @@ def check_structural_rule(
     def verdict(status, detail):
         return RuleResult(rule.id, "structural", status, detail)
 
+    if rule.case_tags and rule.kind != "fixup":
+        return verdict("REFUTED", "only a fixup rule tags the cases of a select")
     if rule.kind == "identity":
         if rule.callee is not None or rule.source != rule.target or len(rule.source.operations) != 1:
             return verdict("REFUTED", "identity rule must pair the same single operation")
@@ -99,13 +139,15 @@ def check_structural_rule(
         return _circuit_rule(rule, encoding)
     if rule.kind == "unsupported":
         return verdict("UNSUPPORTED", "no rule verifier supports this rewrite shape")
-    if rule.kind in ("allocation", "measurement", "fixup"):
+    if rule.kind in ("allocation", "measurement", "preparation", "fixup"):
         try:
             return project_instrument(rule, source, target, encoding)
         except UnsupportedInstrument as exc:
             return verdict("UNSUPPORTED", str(exc))
         except (ValueError, KeyError) as exc:
             return verdict("REFUTED", str(exc))
+    if rule.kind == "widening" and _is_preparation(rule.source):
+        return _encoded_preparation(rule, encoding)
     if rule.kind == "widening":
         if (
             encoding.is_identity
@@ -115,12 +157,8 @@ def check_structural_rule(
             or rule.source.operations[0].name not in ("qstack.call", "qstack.select", "qstack.return")
         ):
             return verdict("REFUTED", "widening requires one call, select, or return under an encoding")
-        old, new = rule.source.operations[0], rule.target.operations[0]
-        # Widened callees can use new callbacks. The claim graph checks old host traces.
-        if (
-            not set(old.hosts) <= set(new.hosts)
-            or _widen(rule.source, encoding.physical_qubits, new.hosts) != rule.target
-        ):
+        # A callee's new callbacks are not on the target pattern, so its hosts are the source's.
+        if _widen(rule.source, encoding.physical_qubits) != rule.target:
             return verdict("REFUTED", "widening does not preserve the operation and ordered ports")
         return verdict("VERIFIED", "operation preserved with ordered qubit bundles")
     if rule.kind == "inline":
