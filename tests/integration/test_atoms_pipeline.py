@@ -3,7 +3,7 @@
 from qstack.dialect.atoms import CzOp, RzOp, SxOp
 from qstack.dialect.cliffords import CxOp, HOp, XOp
 from qstack.passes.cliffords2atoms import lower_cliffords_to_atoms
-from qstack.passes.toy2cliffords import lower_toy_to_cliffords
+from qstack.passes.toy2clifford_t import lower_toy_to_clifford_t
 from qstack.runtime import Machine
 from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
@@ -26,9 +26,9 @@ def _has_cliffords(module) -> bool:
     return any(isinstance(op, (HOp, XOp, CxOp)) for op in module.walk())
 
 
-def test_toy_to_cliffords_to_atoms_executes_bell_program() -> None:
+def test_toy_to_clifford_t_to_atoms_executes_bell_program() -> None:
     module = lower(parse(_TOY_BELL))
-    module = lower_toy_to_cliffords(module)
+    module = lower_toy_to_clifford_t(module)
     module = lower_cliffords_to_atoms(module)
     validate_module(module)
 

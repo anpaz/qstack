@@ -1,56 +1,32 @@
-r"""Toy ISA dialect — port of ``src/qstack/instruction_sets/toy.py``.
-
-A small didactic ISA used by the legacy ``examples/2.bell-biased.ipynb``:
+r"""Toy ISA dialect: gates named for what they do.
 
 * ``toy.flip`` — Pauli-X under a new name.
 * ``toy.mix`` — Hadamard under a new name.
 * ``toy.entangle`` — CNOT under a new name.
-* ``toy.skew`` — single-qubit *parametric* rotation, biased preparation
-  of $\sqrt{\text{bias}}\,|0\rangle + \sqrt{1-\text{bias}}\,|1\rangle$.
+* ``toy.skew`` — ``h; s; t; h``, a rotation by $3\pi/4$ about the X axis
+  (up to a global phase). From $|0\rangle$ it reads 1 with probability
+  $\sin^2(3\pi/8) \approx 0.85$; two in a row read 1 with probability 1/2.
 
-The skew op is the first parametric gate in the qstack-MLIR stack; its
-``bias`` is stored as a ``f64`` property on the op.
+``toy2clifford_t`` lowers every toy gate to ``cliffords`` and ``magic.t``.
 """
 
 from __future__ import annotations
 
-import math
-
-import numpy as np
-from xdsl.dialects.builtin import Float64Type, FloatAttr
 from xdsl.ir import Dialect, SSAValue
 from xdsl.irdl import (
     IRDLOperation,
     irdl_op_definition,
     operand_def,
-    prop_def,
     result_def,
 )
 
+from qstack.dialect.cliffords import CX_MAT, H_MAT, S_MAT, X_MAT
 from qstack.dialect.core import QubitType
+from qstack.dialect.magic import T_MAT
 
-
-SQRT_HALF = 2**-0.5
-H_MAT = np.array([[SQRT_HALF, SQRT_HALF], [SQRT_HALF, -SQRT_HALF]], dtype=complex)
-X_MAT = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=complex)
-CX_MAT = np.array(
-    [
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-        [0.0, 0.0, 1.0, 0.0],
-    ],
-    dtype=complex,
-)
-
-
-def skew_matrix(bias: float) -> np.ndarray:
-    """Legacy toy-ISA ``skew(bias)`` unitary."""
-
-    theta = 2 * math.asin(math.sqrt(float(bias)))
-    c = math.cos(theta / 2)
-    s = math.sin(theta / 2)
-    return np.array([[c, -1j * s], [-1j * s, c]], dtype=complex)
+# ``h; s; t; h`` in program order, so the matrix product reads right to left.
+SKEW_MAT = H_MAT @ T_MAT @ S_MAT @ H_MAT
+SKEW_MAT.setflags(write=False)
 
 
 class _ToySingleQubitGateOp(IRDLOperation):
@@ -84,30 +60,13 @@ class MixOp(_ToySingleQubitGateOp):
 
 
 @irdl_op_definition
-class SkewOp(IRDLOperation):
-    r"""Parametric biased-prep rotation.
-
-    Acting on $|0\rangle$ produces $\sqrt{b}\,|0\rangle + i\sqrt{1-b}\,|1\rangle$
-    (matching the legacy ``skew(bias)`` factory).
-    """
+class SkewOp(_ToySingleQubitGateOp):
+    r"""``h; s; t; h``: from $|0\rangle$, reads 1 with probability $\sin^2(3\pi/8)$."""
 
     name = "toy.skew"
 
-    qubit = operand_def(QubitType)
-    result = result_def(QubitType)
-    bias = prop_def(FloatAttr)
-
-    assembly_format = "$qubit $bias attr-dict"
-
-    def __init__(self, qubit: SSAValue, bias: float) -> None:
-        super().__init__(
-            operands=[qubit],
-            result_types=[QubitType()],
-            properties={"bias": FloatAttr(float(bias), Float64Type())},
-        )
-
     def unitary(self):
-        return skew_matrix(self.bias.value.data)
+        return SKEW_MAT
 
 
 @irdl_op_definition

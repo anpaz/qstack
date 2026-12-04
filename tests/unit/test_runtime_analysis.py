@@ -1,6 +1,6 @@
 """Tests for runtime backend-compatibility analysis."""
 
-from qstack.passes.toy2cliffords import lower_toy_to_cliffords
+from qstack.passes.toy2clifford_t import lower_toy_to_clifford_t
 from qstack.runtime.analysis import check_stim_compatible, is_stim_compatible
 from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
@@ -11,8 +11,7 @@ def _lower(source: str):
 
 
 def test_clifford_module_is_stim_compatible() -> None:
-    module = _lower(
-        """
+    module = _lower("""
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 
@@ -22,15 +21,13 @@ h q[0];
 cx q[0], q[1];
 measure q[0] -> c[0];
 measure q[1] -> c[1];
-"""
-    )
+""")
 
     assert is_stim_compatible(module)
 
 
 def test_non_clifford_dialect_is_not_stim_compatible() -> None:
-    module = _lower(
-        """
+    module = _lower("""
 QSTACKQASM 0.1;
 include "qstack/atoms.inc";
 
@@ -38,8 +35,7 @@ qubit[1] q;
 bit[1] c;
 sx q[0];
 measure q[0] -> c[0];
-"""
-    )
+""")
 
     result = check_stim_compatible(module)
 
@@ -49,8 +45,7 @@ measure q[0] -> c[0];
 
 
 def test_toy_module_becomes_stim_compatible_after_lowering_to_cliffords() -> None:
-    module = _lower(
-        """
+    module = _lower("""
 QSTACKQASM 0.1;
 include "qstack/toy.inc";
 
@@ -60,11 +55,10 @@ mix q[0];
 entangle q[0], q[1];
 measure q[0] -> c[0];
 measure q[1] -> c[1];
-"""
-    )
+""")
 
     assert not is_stim_compatible(module)
 
-    module = lower_toy_to_cliffords(module)
+    module = lower_toy_to_clifford_t(module)
 
     assert is_stim_compatible(module)

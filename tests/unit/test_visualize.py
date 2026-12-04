@@ -5,7 +5,7 @@ from xdsl.dialects.builtin import ModuleOp, SymbolRefAttr
 from xdsl.ir import Block, Region
 
 from qstack.dialect.cliffords import CxOp, HOp
-from qstack.dialect.toy import SkewOp
+from qstack.dialect.atoms import RzOp
 from qstack.dialect.core import (
     AllocOp,
     BitType,
@@ -22,11 +22,16 @@ from qstack.visualize import dataflow
 
 def _bell_module() -> ModuleOp:
     block = Block()
-    first, second = AllocOp(), AllocOp(); block.add_ops([first, second])
-    h = HOp(first.result); block.add_op(h)
-    cx = CxOp(h.result, second.result); block.add_op(cx)
-    left = MeasureOp(operand=cx.control_out); block.add_op(left)
-    right = MeasureOp(operand=cx.target_out); block.add_op(right)
+    first, second = AllocOp(), AllocOp()
+    block.add_ops([first, second])
+    h = HOp(first.result)
+    block.add_op(h)
+    cx = CxOp(h.result, second.result)
+    block.add_op(cx)
+    left = MeasureOp(operand=cx.control_out)
+    block.add_op(left)
+    right = MeasureOp(operand=cx.target_out)
+    block.add_op(right)
     block.add_op(ReturnOp(operands=[left.result, right.result]))
     main = KernelOp("main", input_types=[], result_types=[BitType(), BitType()], region=Region([block]))
     return ModuleOp([main])
@@ -52,44 +57,58 @@ def test_dataflow_rejects_unknown_kernel() -> None:
 
 def test_dataflow_includes_operation_properties_in_node_labels() -> None:
     block = Block()
-    qubit = AllocOp(); block.add_op(qubit)
-    skew = SkewOp(qubit.result, 0.8); block.add_op(skew)
-    measured = MeasureOp(operand=skew.result); block.add_op(measured)
+    qubit = AllocOp()
+    block.add_op(qubit)
+    rz = RzOp(qubit.result, 0.8)
+    block.add_op(rz)
+    measured = MeasureOp(operand=rz.result)
+    block.add_op(measured)
     block.add_op(ReturnOp(operands=[measured.result]))
-    module = ModuleOp([
-        KernelOp("main", input_types=[], result_types=[BitType()], region=Region([block]))
-    ])
-    assert 'skew<br/>bias = 0.8' in dataflow(module).to_mermaid()
+    module = ModuleOp([KernelOp("main", input_types=[], result_types=[BitType()], region=Region([block]))])
+    assert "rz<br/>theta = 0.8" in dataflow(module).to_mermaid()
 
 
 def test_dataflow_threads_host_through_select_and_callback_call() -> None:
     case_block = Block(arg_types=[QubitType()])
     case_block.add_op(ReturnOp(operands=[case_block.args[0]]))
     case = KernelOp(
-        "case", input_types=[QubitType()], result_types=[QubitType()],
+        "case",
+        input_types=[QubitType()],
+        result_types=[QubitType()],
         region=Region([case_block]),
     )
 
     worker_block = Block(arg_types=[QubitType()])
-    fresh = AllocOp(); worker_block.add_op(fresh)
-    measured = MeasureOp(operand=worker_block.args[0]); worker_block.add_op(measured)
+    fresh = AllocOp()
+    worker_block.add_op(fresh)
+    measured = MeasureOp(operand=worker_block.args[0])
+    worker_block.add_op(measured)
     select = SelectOp(
-        callee="choose", bit_operands=[measured.result],
-        cases={"done": SymbolRefAttr("case")}, case_arguments=[fresh.result],
+        callee="choose",
+        bit_operands=[measured.result],
+        cases={"done": SymbolRefAttr("case")},
+        case_arguments=[fresh.result],
         result_types=[QubitType()],
     )
-    worker_block.add_op(select); worker_block.add_op(ReturnOp(operands=[select.results[0]]))
+    worker_block.add_op(select)
+    worker_block.add_op(ReturnOp(operands=[select.results[0]]))
     worker = KernelOp(
-        "worker", input_types=[QubitType()], result_types=[QubitType()],
+        "worker",
+        input_types=[QubitType()],
+        result_types=[QubitType()],
         region=Region([worker_block]),
     )
 
     main_block = Block()
-    qubit = AllocOp(); main_block.add_op(qubit)
-    call = CallOp("worker", [qubit.result], [QubitType()]); main_block.add_op(call)
+    qubit = AllocOp()
+    main_block.add_op(qubit)
+    call = CallOp("worker", [qubit.result], [QubitType()])
+    main_block.add_op(call)
     main_block.add_op(ReturnOp(operands=[call.results[0]]))
     main = KernelOp(
-        "main", input_types=[], result_types=[QubitType()],
+        "main",
+        input_types=[],
+        result_types=[QubitType()],
         region=Region([main_block]),
     )
 
@@ -100,10 +119,10 @@ def test_dataflow_threads_host_through_select_and_callback_call() -> None:
     assert 'subgraph kernel_worker["@worker"]' in main_mermaid
     assert 'subgraph kernel_case["@case"]' not in main_mermaid
     flattened = dataflow(module).to_mermaid()
-    assert 'call @worker' not in flattened
+    assert "call @worker" not in flattened
     assert 'subgraph inline_root_worker_1["@worker"]' in flattened
     assert "direction TB" in flattened
-    assert 'select @choose' in flattened
+    assert "select @choose" in flattened
     worker_mermaid = dataflow(module, kernel="worker").to_mermaid()
     assert 'op2[["select @choose<br/>{done: @case}"]]' in worker_mermaid
     assert 'hostIn -. "host" .-> op2' in worker_mermaid

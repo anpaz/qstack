@@ -50,7 +50,7 @@ def test_every_isa_gate_uses_compact_syntax_and_roundtrips() -> None:
     gates = (
         (Toy, lambda first, second: FlipOp(first)),
         (Toy, lambda first, second: MixOp(first)),
-        (Toy, lambda first, second: SkewOp(first, 0.25)),
+        (Toy, lambda first, second: SkewOp(first)),
         (Toy, lambda first, second: EntangleOp(first, second)),
         (Cliffords, lambda first, second: HOp(first)),
         (Cliffords, lambda first, second: XOp(first)),

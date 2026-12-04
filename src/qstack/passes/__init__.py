@@ -37,9 +37,9 @@ from qstack.passes.t_injection import (
     TInjectionLowering,
     lower_t_injection,
 )
-from qstack.passes.toy2cliffords import (
-    ToyToCliffordsLowering,
-    lower_toy_to_cliffords,
+from qstack.passes.toy2clifford_t import (
+    ToyToCliffordTLowering,
+    lower_toy_to_clifford_t,
 )
 
 __all__ = [
@@ -61,7 +61,7 @@ __all__ = [
     "Replacement",
     "SteaneLowering",
     "TInjectionLowering",
-    "ToyToCliffordsLowering",
+    "ToyToCliffordTLowering",
     "inject_syndrome_extraction",
     "lower_cliffords_to_atoms",
     "lower_cliffords_to_h2",
@@ -70,6 +70,6 @@ __all__ = [
     "lower_rep3_phase",
     "lower_steane",
     "lower_t_injection",
-    "lower_toy_to_cliffords",
+    "lower_toy_to_clifford_t",
     "optimize_cliffords",
 ]

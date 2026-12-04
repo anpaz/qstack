@@ -20,10 +20,7 @@ from qstack.passes import (
 )
 from qstack.passes.rep3_bit import Rep3BitLowering
 from qstack.passes.rep3_phase import Rep3PhaseLowering
-from qstack.passes.toy2cliffords import (
-    ToyToCliffordsLowering,
-    ToyToCliffordsLoweringError,
-)
+from qstack.passes.toy2clifford_t import ToyToCliffordTLowering
 from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
 from qstack.validation import LinearityError, validate_module
@@ -75,7 +72,7 @@ def test_only_nonidentity_qubits_group_flat_values() -> None:
     source = Block(arg_types=[BitType(), QubitType()])
     context = LoweringContext((), {})
 
-    identity = ToyToCliffordsLowering()
+    identity = ToyToCliffordTLowering()
     identity_target = Block(arg_types=identity.encoding.map_types(tuple(value.type for value in source.args)))
     identity_values = identity._group_values(source.args, identity_target.args, context)
     assert identity_values == tuple(identity_target.args)
@@ -94,7 +91,7 @@ def test_lowering_builds_independently_owned_ir() -> None:
     source_values = set(_linear_values(source))
     uses_before = {value: tuple(value.uses) for value in source_values}
 
-    target = ToyToCliffordsLowering().run(source)
+    target = ToyToCliffordTLowering().run(source)
 
     validate_module(source)
     validate_module(target)
@@ -106,16 +103,17 @@ def test_lowering_builds_independently_owned_ir() -> None:
 
 
 def test_failed_lowering_does_not_modify_source_uses() -> None:
-    source = _toy("skew(0.25) q[0];")
+    # rep3_bit has no lowering for toy gates, so it fails on the skew.
+    source = _toy("skew q[0];")
     values = tuple(_linear_values(source))
     uses_before = {value: tuple(value.uses) for value in values}
 
     try:
-        ToyToCliffordsLowering().run(source)
-    except ToyToCliffordsLoweringError:
+        Rep3BitLowering().run(source)
+    except PassError:
         pass
     else:  # pragma: no cover - guards the test setup
-        raise AssertionError("skew unexpectedly lowered")
+        raise AssertionError("rep3_bit unexpectedly lowered a toy gate")
 
     validate_module(source)
     assert PASS_HISTORY_ATTR not in source.attributes
@@ -136,7 +134,7 @@ def test_module_verifier_rejects_malformed_pass_history(history) -> None:
 
 
 def test_lowering_preserves_kernel_and_callback_metadata() -> None:
-    source = ToyToCliffordsLowering().run(_toy("mix q[0];"))
+    source = ToyToCliffordTLowering().run(_toy("mix q[0];"))
     main = next(op for op in source.body.ops if isinstance(op, KernelOp))
     main.attributes["marker"] = StringAttr("kernel")
     declaration = DecoderOp("existing.1:decode", 1)
@@ -155,12 +153,12 @@ def test_lowering_preserves_kernel_and_callback_metadata() -> None:
 
 def test_pass_instance_does_not_reuse_run_state() -> None:
     lowering = Rep3BitLowering()
-    first = lowering.run(ToyToCliffordsLowering().run(_toy("flip q[0];")))
-    second = lowering.run(ToyToCliffordsLowering().run(_toy("flip q[0];")))
+    first = lowering.run(ToyToCliffordTLowering().run(_toy("flip q[0];")))
+    second = lowering.run(ToyToCliffordTLowering().run(_toy("flip q[0];")))
     first_names = [op.sym_name.data for op in first.body.ops if isinstance(op, DecoderOp)]
     second_names = [op.sym_name.data for op in second.body.ops if isinstance(op, DecoderOp)]
     assert first_names == second_names == ["rep3_bit.2:decode"]
-    expected_history = ArrayAttr([StringAttr("qstack.toy-to-cliffords"), StringAttr("qstack.rep3-bit")])
+    expected_history = ArrayAttr([StringAttr("qstack.toy-to-clifford-t"), StringAttr("qstack.rep3-bit")])
     assert first.attributes[PASS_HISTORY_ATTR] == expected_history
     assert second.attributes[PASS_HISTORY_ATTR] == expected_history
 
@@ -250,7 +248,7 @@ def test_body_records_encoded_qubits_and_scalar_bits_after_preparation() -> None
             self.replacements = super().lower_body(operations, inputs, context)
             return self.replacements
 
-    source = ToyToCliffordsLowering().run(_toy("flip q[0];"))
+    source = ToyToCliffordTLowering().run(_toy("flip q[0];"))
     main = next(op for op in source.body.ops if isinstance(op, KernelOp))
     source_ops = tuple(main.body.block.ops)
     lowering = RecordingPhaseLowering()
@@ -397,6 +395,6 @@ def test_handler_outputs_must_match_the_encoding(fault) -> None:
             group = outputs[0]
             return operations, (QubitGroup(group.qubits[:2]),)
 
-    source = ToyToCliffordsLowering().run(_toy("mix q[0];"))
+    source = ToyToCliffordTLowering().run(_toy("mix q[0];"))
     with pytest.raises(PassError, match="outputs for|must be a qubit group|expected"):
         InvalidOutputs().run(source)

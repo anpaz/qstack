@@ -142,10 +142,10 @@ Starting with a toy-dialect program named `toy_program`, run the compiler pass
 and generate a docket. `generate_docket()` runs `verify()` and returns its report.
 
 ```python
-from qstack.passes.toy2cliffords import lower_toy_to_cliffords
+from qstack.passes.toy2clifford_t import lower_toy_to_clifford_t
 from qstack.verification import generate_docket
 
-target = lower_toy_to_cliffords(toy_program)
+target = lower_toy_to_clifford_t(toy_program)
 report = generate_docket(target)
 ```
 

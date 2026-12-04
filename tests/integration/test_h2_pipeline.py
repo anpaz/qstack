@@ -5,7 +5,7 @@ from qstack.dialect.h2 import RzOp, U1Op, ZzOp
 from qstack.passes.cliffords2h2 import lower_cliffords_to_h2
 from qstack.passes.rep3_bit import lower_rep3_bit
 from qstack.passes.rep3_phase import lower_rep3_phase
-from qstack.passes.toy2cliffords import lower_toy_to_cliffords
+from qstack.passes.toy2clifford_t import lower_toy_to_clifford_t
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
@@ -38,9 +38,9 @@ def _has_cliffords(module) -> bool:
     return any(isinstance(op, (CxOp, CzOp, HOp, SOp, XOp, YOp, ZOp)) for op in module.walk())
 
 
-def test_toy_to_cliffords_to_h2_executes_bell_program() -> None:
+def test_toy_to_clifford_t_to_h2_executes_bell_program() -> None:
     module = lower(parse(_TOY_BELL))
-    module = lower_toy_to_cliffords(module)
+    module = lower_toy_to_clifford_t(module)
     module = lower_cliffords_to_h2(module)
     validate_module(module)
 
@@ -66,9 +66,7 @@ def test_rep3_to_h2_executes() -> None:
 
 def test_repeated_rep3_to_h2_executes() -> None:
     registry = CallbackRegistry()
-    module = lower_rep3_bit(
-        lower_rep3_bit(lower(parse(_FLIP)), registry), registry
-    )
+    module = lower_rep3_bit(lower_rep3_bit(lower(parse(_FLIP)), registry), registry)
     module = lower_cliffords_to_h2(module)
     validate_module(module)
 
@@ -79,9 +77,7 @@ def test_repeated_rep3_to_h2_executes() -> None:
 
 def test_rep3_bit_plus_phase_to_h2_executes() -> None:
     registry = CallbackRegistry()
-    module = lower_rep3_phase(
-        lower_rep3_bit(lower(parse(_FLIP)), registry), registry
-    )
+    module = lower_rep3_phase(lower_rep3_bit(lower(parse(_FLIP)), registry), registry)
     module = lower_cliffords_to_h2(module)
     validate_module(module)
 

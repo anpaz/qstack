@@ -1,8 +1,7 @@
-r"""End-to-end test for the toy-ISA biased Bell program (Phase 4.1).
+r"""End-to-end test for the toy-ISA biased Bell program.
 
-Mirrors ``mlir/examples/2.bell-biased.ipynb`` and the legacy
-``examples/2.bell-biased.ipynb`` workflow: `skew(0.8)` followed by
-`entangle` should yield a biased Bell state with $|11\rangle\approx 80\%$.
+Mirrors ``examples/2.bell-biased.ipynb``: `skew` followed by `entangle`
+should yield a biased Bell state with $|11\rangle$ at $\sin^2(3\pi/8) \approx 85\%$.
 """
 
 from qstack.runtime import Machine
@@ -16,7 +15,7 @@ include "qstack/toy.inc";
 
 qubit[2] q;
 bit[2] c;
-skew(0.8) q[0];
+skew q[0];
 entangle q[0], q[1];
 measure q[0] -> c[0];
 measure q[1] -> c[1];
@@ -34,6 +33,6 @@ def test_bell_biased_concentrates_on_one_one() -> None:
     hist = dict(machine.eval(module, shots=4000).histogram())
     # Only the parallel Bell outcomes are reachable.
     assert set(hist.keys()) <= {(0, 0), (1, 1)}
-    # bias=0.8 sends ~80% of the population to |11>.
+    # skew sends sin^2(3pi/8) ~ 85% of the population to |11>.
     p11 = hist.get((1, 1), 0) / 4000
-    assert 0.75 < p11 < 0.85, f"|11> fraction {p11} outside [0.75, 0.85]"
+    assert 0.82 < p11 < 0.89, f"|11> fraction {p11} outside [0.82, 0.89]"
