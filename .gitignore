@@ -6,3 +6,4 @@ dist/
 .venv*/
 examples/docket.html
 .DS_Store
+examples/*.json

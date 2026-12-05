@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import asdict, dataclass, replace
+from functools import partial
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Iterable, Literal, Sequence
 
 from qstack.callbacks import resolve_callback
 from qstack.compilation import ArtifactError, CompilationResult, load_artifact, module_text, parse_module
+from qstack.verification.cache import cached_check, open_rule_cache
 from qstack.verification.instruments import (
     UnsupportedInstrument,
     case_instruments,
@@ -29,7 +32,7 @@ from qstack.verification.plugins import (
     supports_encoding,
     supports_rule,
 )
-from qstack.verification.rules import check_structural_rule
+from qstack.verification.rules import check_structural_rule, rule_id
 from qstack.verification.witness_check import KernelResult, WitnessError, check_witness_structure
 
 logger = logging.getLogger("qstack.verification")
@@ -50,6 +53,8 @@ def _check_with_backends(
     kind: str,
     configured: Sequence[RuleBackend],
     encoding_kind: str,
+    db,
+    identifier: str,
 ) -> tuple[RuleResult, list[BackendAttempt]]:
     """Return the first decisive verdict among the configured backends, and every attempt."""
     outcome = RuleResult(
@@ -58,11 +63,22 @@ def _check_with_backends(
         "UNSUPPORTED",
         f"no configured rule backend supports {encoding_kind} encodings for {kind} rules",
     )
+    candidates = (
+        cached_check(
+            db, identifier, getattr(backend, "name", ""), getattr(backend, "version", None),
+            partial(backend.check, rule),
+        )
+        for backend in configured if supports_encoding(backend, encoding_kind) and supports_rule(backend, rule)
+    )
+    return _first_verdict(candidates, outcome)
+
+
+def _first_verdict(
+    candidates: Iterable[RuleResult], outcome: RuleResult
+) -> tuple[RuleResult, list[BackendAttempt]]:
     attempts: list[BackendAttempt] = []
-    for backend in configured:
-        if not supports_encoding(backend, encoding_kind) or not supports_rule(backend, rule):
-            continue
-        candidate = _with_correction_case_status(backend.check(rule))
+    for checked in candidates:
+        candidate = _with_correction_case_status(checked)
         attempts.append(BackendAttempt.from_result(candidate))
         if candidate.status != "UNSUPPORTED":
             return candidate, attempts
@@ -97,15 +113,14 @@ def _check_case(
     case: Correction,
     selection: Selection,
     instruments: tuple[InstrumentRule, ...],
-    configured: Sequence[RuleBackend],
-    encoding_kind: str,
+    check,
 ) -> tuple[CaseResult, list[RuleResult], list[BackendAttempt]]:
     """Check one case on every instrument its tag gives it; it holds if each does."""
     claim, failure = _case_claim(case, selection)
     outcomes: list[RuleResult] = []
     attempts: list[BackendAttempt] = []
     for instrument in instruments:
-        outcome, tried = _check_with_backends(instrument, "fixup", configured, encoding_kind)
+        outcome, tried = check(instrument)
         outcomes.append(outcome)
         attempts.extend(tried)
     refuted = next((outcome for outcome in outcomes if outcome.status == "REFUTED"), None)
@@ -121,11 +136,7 @@ def _check_case(
     return CaseResult(selection.symbol, label, case.kernel, status, detail), outcomes, attempts
 
 
-def _check_fixup(
-    rule: InstrumentRule,
-    configured: Sequence[RuleBackend],
-    encoding_kind: str,
-) -> tuple[RuleResult, list[BackendAttempt]]:
+def _check_fixup(rule: InstrumentRule, check) -> tuple[RuleResult, list[BackendAttempt]]:
     """Check each case of a fixup's select on its own, under what its tag assumes.
 
     The selector is opaque, so the rule holds only if every case keeps the
@@ -146,7 +157,7 @@ def _check_fixup(
     attempts: list[BackendAttempt] = []
     for label, case_rules in instruments:
         case, checked, tried = _check_case(
-            label, selection.cases[label], selection, case_rules, configured, encoding_kind
+            label, selection.cases[label], selection, case_rules, check
         )
         cases.append(case)
         outcomes.extend(checked)
@@ -226,16 +237,7 @@ class VerificationReport:
         """Read a verification report written by :meth:`save`."""
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
-            rules = []
-            for rule in data.pop("rules", []):
-                rule["sites"] = tuple(rule.get("sites", ()))
-                attempts = rule.get("attempts")
-                if attempts is not None:
-                    rule["attempts"] = tuple(BackendAttempt(**attempt) for attempt in attempts)
-                rule["obligations"] = tuple(CallbackObligation(**item) for item in rule.get("obligations", ()))
-                rule["cases"] = tuple(CaseResult(**item) for item in rule.get("cases", ()))
-                rule["covered_kernels"] = tuple(rule.get("covered_kernels", ()))
-                rules.append(_with_correction_case_status(RuleResult(**rule)))
+            rules = [_with_correction_case_status(RuleResult.from_dict(rule)) for rule in data.pop("rules", [])]
             kernels = tuple(KernelResult(**kernel) for kernel in data.pop("kernels", []))
             if data.get("available_backends") is not None:
                 data["available_backends"] = tuple(data["available_backends"])
@@ -244,10 +246,66 @@ class VerificationReport:
             raise ValueError(f"malformed verification report {path}") from exc
 
 
+@dataclass(frozen=True)
+class _FixupVerdict:
+    verdict: RuleResult
+    branches: tuple[RuleResult, ...]
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(RuleResult.from_dict(data["verdict"]), tuple(RuleResult.from_dict(r) for r in data["branches"]))
+
+
+def _fixup_for_backend(rule: InstrumentRule, backend: RuleBackend) -> _FixupVerdict:
+    branches = []
+
+    def check(instrument):
+        result = _with_correction_case_status(backend.check(instrument))
+        branches.append(result)
+        return result, [BackendAttempt.from_result(result)]
+
+    verdict, attempts = _check_fixup(rule, check)
+    return _FixupVerdict(replace(verdict, attempts=tuple(attempts)), tuple(branches))
+
+
+def _verify_fixup(rule: InstrumentRule, configured, encoding_kind, db, identifier: str):
+    verdicts = []
+    unresolved = set()
+    for backend in configured:
+        if not supports_encoding(backend, encoding_kind) or not supports_rule(backend, rule):
+            continue
+        checked = cached_check(
+            db, identifier, backend.name, getattr(backend, "version", None),
+            partial(_fixup_for_backend, rule, backend), decode=_FixupVerdict.from_dict,
+        )
+        declined = {i for i, branch in enumerate(checked.branches) if branch.status == "UNSUPPORTED"}
+        unresolved = unresolved & declined if verdicts else declined
+        verdicts.append(checked)
+        if not unresolved:
+            break
+    if len(verdicts) == 1:
+        result = verdicts[0].verdict
+        return result, list(result.attempts or ())
+
+    # Use the first decisive backend for each branch, including when the
+    # evidence comes from different whole-rule verdicts.
+    rows = zip(*(item.branches for item in verdicts), strict=True)
+
+    def check(instrument):
+        default = RuleResult(
+            instrument.id, "none", "UNSUPPORTED",
+            f"no configured rule backend supports {encoding_kind} encodings for fixup rules",
+        )
+        return _first_verdict(next(rows) if verdicts else (), default)
+
+    return _check_fixup(rule, check)
+
+
 def verify(
     result: CompilationResult | str | Path,
     *,
     backends: Sequence[RuleBackend] | None = None,
+    cache: bool = True,
 ) -> VerificationReport:
     """Check a compilation result or saved step against its witness.
 
@@ -328,17 +386,32 @@ def verify(
     encoding = artifact.witness.encoding
     encoding_kind = "identity" if encoding.is_identity else "stabilizer"
     results: list[RuleResult] = []
-    for rule in artifact.witness.rules:
-        sites = tuple(claim.id for claim in artifact.witness.claims if claim.rule == rule.id)
-        checked_rule = check_structural_rule(rule, source, target, encoding)
-        if isinstance(checked_rule, RuleResult):
-            outcome, attempts = checked_rule, [BackendAttempt.from_result(checked_rule)]
-        elif isinstance(checked_rule, InstrumentRule) and checked_rule.kind == "fixup":
-            outcome, attempts = _check_fixup(checked_rule, configured, encoding_kind)
-        else:
-            outcome, attempts = _check_with_backends(checked_rule, rule.kind, configured, encoding_kind)
-        logger.debug("rule %s at %s: %s %s", rule.id, sites, outcome.status, outcome.detail)
-        results.append(replace(outcome, sites=sites, attempts=tuple(attempts)))
+    try:
+        structural_version = version("qstack")
+    except PackageNotFoundError:
+        structural_version = None
+    with open_rule_cache(cache) as db:
+        for rule in artifact.witness.rules:
+            sites = tuple(claim.id for claim in artifact.witness.claims if claim.rule == rule.id)
+            structural_check = partial(check_structural_rule, rule, source, target, encoding)
+            if rule.kind == "identity":
+                checked_rule = cached_check(
+                    db, rule_id(rule, source, target, encoding), "structural", structural_version, structural_check
+                )
+            else:
+                checked_rule = structural_check()
+            if isinstance(checked_rule, RuleResult):
+                outcome, attempts = checked_rule, [BackendAttempt.from_result(checked_rule)]
+            else:
+                identifier = rule_id(rule, source, target, encoding, projected=checked_rule)
+                if isinstance(checked_rule, InstrumentRule) and checked_rule.kind == "fixup":
+                    outcome, attempts = _verify_fixup(checked_rule, configured, encoding_kind, db, identifier)
+                else:
+                    outcome, attempts = _check_with_backends(
+                        checked_rule, rule.kind, configured, encoding_kind, db, identifier
+                    )
+            logger.debug("rule %s at %s: %s %s", rule.id, sites, outcome.status, outcome.detail)
+            results.append(replace(outcome, rule=rule.id, sites=sites, attempts=tuple(attempts)))
     checked_helpers = {}
     callback_rows: dict[tuple[str, str], int | str] = {}
     conflicting_rows = False

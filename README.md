@@ -1,209 +1,112 @@
 # qstack
 
-qstack is a research framework for building quantum compiler stacks on top of
-[xdsl](https://github.com/xdslproject/xdsl). It provides a linear quantum IR,
-a surface language based on a subset of OpenQASM 3, compiler passes,
-verification, and execution backends in one Python codebase.
+qstack is a Python research framework for building quantum compilers and verifying
+their passes. A pass can lower a circuit to a hardware gate set or encode it for
+quantum error correction. It also emits a *witness* that identifies which
+rewrite rule it applied at each site. An independent verifier checks those
+claims against the IR before and after the pass.
 
-qstack focuses on the quantum part of hybrid quantum-classical programs. All classical computation, such as decoders, branch conditions, or arithmetic on measurement results, sits behind opaque callbacks: the IR records which measurement bits flow into each callback and which quantum behavior it may select, but never the callback's body. Callbacks are host-language implementations registered by name, and compiler passes and verifiers never inspect them. As a result, qstack works with any hybrid program regardless of what evaluates its classical side, whether that is Python, a decoder library, an FPGA, or a separate classical runtime, and its passes and verification can concentrate entirely on quantum structure while preserving every callback boundary exactly.
+Programs can be written in QSTACKQASM, a subset of OpenQASM 3, or built directly
+in qstack’s linear IR using [xDSL](https://github.com/xdslproject/xdsl). In
+hybrid programs, the IR records which measurement bits go to a classical
+callback and which quantum kernels it can select. The callback implementation
+is supplied by name at runtime.
 
-A central goal of qstack is **pass verification across every layer of the
-stack**. Each transformation should produce IR whose structure, types, and
-linear use of quantum and classical values can be checked before the next
-lowering layer consumes it. This makes verification part of the compiler
-pipeline rather than a final validation step.
+## Install qstack
 
-The project is primarily intended for researchers and developers working on:
-
-- quantum error-correction transformations;
-- circuit optimization and decomposition passes;
-- qubit layout and hardware-lowering passes; and
-- compiler analyses for hybrid quantum-classical programs.
-
-Programs enter qstack through the [supported OpenQASM 3 subset](docs/QSTACKQASM-design.md)
-or direct IR construction. Compiler passes progressively lower them through instruction-set
-dialects, with verification boundaries between layers. The resulting modules
-can be evaluated with the included state-vector and Stim-backed runtimes.
-
-To learn more about using qstack, take a look at the [examples folder](examples/).
-
-The frontend returns a structurally verified `ModuleOp`. Compiler passes accept
-a module or a previous `CompilationResult` and return a `CompilationResult`
-containing the transformed module and any verification witness:
-
-```python
-from qstack.surface import compile_qasm
-from qstack.passes import lower_cliffords_to_h2
-from qstack.verification import verify
-
-source = compile_qasm(qasm_text)
-target = lower_cliffords_to_h2(source)
-target = target.save("step.qstack.json")
-report = verify(target)
-```
-
-`qstack.validation.validate_module(module)` checks xDSL well-formedness and
-qstack's structure, types, and linearity, raising on invalid IR. The frontend
-and compiler passes call it automatically.
-
-`verify(result)` independently checks a compiler pass using its source, target, and
-transformation witness. It reports `VERIFIED`,
-`VERIFIED_MODULO_CLASSICAL_OBLIGATIONS`, `REFUTED`, or `UNSUPPORTED`.
-Passes declare an `Encoding`, which determines the qubit bundle width
-and defaults to the one-qubit identity encoding. With the optional
-[Pauliverse checker](verifiers/pauliverse/) installed, `verify` reports whether
-each supported rewrite implements its logical action. Inspect `report.rules`
-for individual verdicts, derived decoder obligations, and the verdict of
-each correction case. See the [Rep3 notebook](examples/rep3_demo.ipynb)
-for a working example.
-
-For circuit checks, install a verifier such as
-[Quivalence](verifiers/quivalence/) (`pip install ./verifiers/quivalence`) or
-[MQT QCEC](verifiers/qcec/). Installed verifiers are discovered automatically.
-Use `qstack.verification.installed_rule_backends()` to list them. Each backend's
-`supported_encodings` indicates whether it handles `identity`, nonidentity
-stabilizer encodings (`stabilizer`), or both. Its `supported_rule_kinds` lists
-the semantic checks it supports.
-See the [verification design](docs/verification-design.md) for details.
-
-## Installation
-
-qstack requires Python 3.12 or newer. To install it in a fresh virtual
-environment:
+From the repository root, create a virtual environment with Python 3.12 or
+newer and install qstack.
 
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
 python -m pip install .
 ```
 
-For an editable development installation with the test and build tools:
+### Optional verifiers
 
-```bash
-python -m pip install -e '.[dev]'
-```
+qstack uses external verifier packages to check whether rewrites preserve a
+program’s behavior. It automatically discovers verifiers installed in the same
+Python environment as qstack. For the example below, install Quivalence from
+the repository root.
 
-Jupyter support can be installed separately:
+| Verifier | What it checks | Install command |
+| --- | --- | --- |
+| [Quivalence](verifiers/quivalence/) | Equivalence of small circuits by comparing their matrices | `python -m pip install ./verifiers/quivalence` |
+| [Pauliverse](verifiers/pauliverse/) | Clifford rewrites and stabilizer encodings | `python -m pip install ./verifiers/pauliverse` |
+| [MQT QCEC](verifiers/qcec/) | Equivalence of gate decompositions | `python -m pip install ./verifiers/qcec` |
 
-```bash
-python -m pip install -e '.[jupyter]'
-```
+## Compile, verify, and run a program
 
-## Project structure
-
-- `src/qstack/dialect/` defines the core IR and instruction-set dialects.
-- `src/qstack/passes/` contains decomposition and QEC transformations, with shared contracts in `contracts.py` and construction checks in `checks.py`.
-- `src/qstack/surface/` parses and lowers the supported OpenQASM 3 subset.
-- `src/qstack/runtime/` provides execution, noise, and callback infrastructure.
-- `src/qstack/validation.py` enforces qstack-specific IR invariants.
-- `verifiers/` contains independently installable circuit-rule verifiers.
-- `tests/` contains unit and end-to-end compiler tests.
-
-The notebooks in `examples/` demonstrate application construction, compilation,
-and evaluation. They are end-to-end usage examples rather than tutorials for
-implementing new compiler passes.
-
-## Visualizing dataflow
-
-`qstack.visualize` emits Mermaid flowcharts directly from a kernel's SSA
-dataflow. Operations are nodes, SSA values are labeled with their IR names,
-qubits are solid wires, measurement bits are bold wires, and the derived host
-state is a dotted wire.
-
-Direct calls are inlined by default, so their wires flow through the callee's
-operations within an `@kernel` region. Recursive calls remain references to
-keep diagrams finite. Pass `inline_calls=False` to show called definitions
-within their call-site subgraphs instead.
+This program flips one qubit and measures it. The pass translates the Clifford
+X gate into the H2 hardware gate set.
 
 ```python
-from qstack.visualize import dataflow
+from qstack.passes import lower_cliffords_to_h2
+from qstack.runtime import Machine
+from qstack.surface import compile_qasm
+from qstack.verification import verify
 
-diagram = dataflow(module, kernel="main")
-print(diagram.to_mermaid())
-diagram.display()
+source = compile_qasm("""
+QSTACKQASM 0.1;
+include "qstack/cliffords.inc";
+qubit[1] q;
+bit[1] c;
+x q[0];
+measure q[0] -> c[0];
+""")
+step = lower_cliffords_to_h2(source)
+report = verify(step)
+
+print(report.status)                            # VERIFIED
+print(Machine(num_qubits=1).single_shot(step))  # [1]
 ```
 
-`display()` emits Mermaid-fenced Markdown for Jupyter frontends that support
-Mermaid rendering. `to_mermaid()` is always available for copying into another
-Mermaid-compatible renderer. After `%load_ext qstack.jupyter`, `dataflow` is
-already available in the notebook namespace.
+The frontend and passes check IR structure, types, and linearity automatically.
+`verify(step)` checks that the pass preserved the program’s behavior under its
+declared encoding. Inspect `report.rules` for each rewrite’s verdict and the
+backends that checked it. A pass can be `VERIFIED`, `REFUTED`, or `UNSUPPORTED`.
+For `VERIFIED_MODULO_CLASSICAL_OBLIGATIONS`, the report lists the conditions
+that remain, such as the bit a decoder must return for each reachable outcome.
 
-## Docket
+Verdicts are cached by rule ID, backend, and version under `$XDG_CACHE_HOME/qstack`
+(default `~/.cache/qstack`). Use `verify(step, cache=False)` to run the checks afresh.
 
-Docket visualizes a compilation step in your browser. Select a kernel to see
-its claim graph, then select a claim to inspect the rule's source and target
-patterns and every site that uses that rule. Export requires Graphviz
-(`dot` on PATH). The generated HTML opens offline.
+## Inspect a compilation step
 
-### Generate a docket from Python
-
-Starting with a toy-dialect program named `toy_program`, run the compiler pass
-and generate a docket. `generate_docket()` runs `verify()` and returns its report.
-
-```python
-from qstack.passes.toy2clifford_t import lower_toy_to_clifford_t
-from qstack.verification import generate_docket
-
-target = lower_toy_to_clifford_t(toy_program)
-report = generate_docket(target)
-```
-
-Open `docket.html` in the current directory. It shows the step verdict, which
-rule backends were available, and whether each kernel's claim graph matched
-both IR snapshots. Each claim node carries the verdict of its rule.
-Select a rule to see its verifier and any fallback attempts. Call
-`generate_docket(target, witness_only=True)` to export the witness without verdicts.
-That call skips verification and returns `None`.
-
-### Save the compilation result and verification report as JSON
-
-```python
-target = target.save("step.json")
-report.save("verification.json")
-```
-
-`step.json` contains the witness and the source and target IR.
-`verification.json` contains the results of `verify()`, including the available
-backends and the attempts for each rule.
-
-### Generate a docket from existing files
-
-Pass the path to a saved step to verify it, or supply a saved report to reuse
-its recorded verdicts.
+Docket lets you select a rewrite in the kernel’s claim graph, compare its
+source and target patterns, and see where else the pass used it. With Graphviz
+(`dot`) on your path, export the step above and open `docket.html` in a browser.
 
 ```python
 from qstack.verification import generate_docket
 
-report = generate_docket("step.json", report="verification.json")
+generate_docket(step, report=report)
 ```
 
-The same export is available from the command line.
+To keep the IR, witness, and verdicts for later, use `step.save("step.json")`
+and `report.save("report.json")`. Recreate the same view with
+`python -m qstack.verification.viewer step.json --report report.json`.
 
-```bash
-python -m qstack.verification.viewer step.json --report verification.json
-```
+## Examples and design
 
-The command verifies the saved step by default. Use `--witness-only` to export
-the witness without verdicts.
+- Prepare a Bell pair, view its dataflow, and sample measurement outcomes. [Bell notebook](examples/0.bell.ipynb)
+- Follow one program through several compiler passes. [Compilation notebook](examples/5.compile.ipynb)
+- Verify an encoding and inspect its decoder obligations. [Repetition-code notebook](examples/rep3_demo.ipynb)
+- Explore the language, IR, and verification model. [QSTACKQASM](docs/QSTACKQASM-design.md) · [IR design](docs/DESIGN.md) · [Pass verification](docs/verification-design.md)
 
 ## Development
 
-Run the test suite from the repository root:
+For an editable install with test and build tools, run these commands from
+the repository root.
 
 ```bash
-pytest
-```
-
-Build the source distribution and wheel with:
-
-```bash
+python -m pip install -e '.[dev]'
+python -m pytest
 python -m build
 ```
 
-For the IR design and project motivation, see
-[DESIGN.md](docs/DESIGN.md) and [POSITIONING.md](docs/POSITIONING.md).
+For notebook use, run `python -m pip install -e '.[jupyter]'` and load
+the extension with `%load_ext qstack.jupyter`.
 
-## License
-
-qstack is available under the [MIT License](LICENSE).
+qstack is distributed under the [MIT License](LICENSE).

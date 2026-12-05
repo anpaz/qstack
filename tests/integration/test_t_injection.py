@@ -1,6 +1,11 @@
+import logging
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
+from importlib.metadata import version
 
 import pytest
+from xdsl.dialects.builtin import StringAttr
 
 from qstack.compilation import CompilationResult, module_text, parse_module
 from qstack.dialect.cliffords import ZOp
@@ -13,8 +18,9 @@ from qstack.runtime import CallbackRegistry, Machine
 from qstack.runtime.analysis import check_stim_compatible
 from qstack.surface import compile_qasm
 from qstack.verification import installed_rule_backends, verify
-from qstack.verification.model import CaseTag
-from qstack.verification.rules import check_structural_rule
+from qstack.verification.model import CaseTag, PatternOp, ValueRef
+from qstack.verification.plugins import ExternalRuleBackend
+from qstack.verification.rules import check_structural_rule, rule_id
 
 # H T^4 H = H Z H = X, so the program always measures 1.
 _FOUR_T = """QSTACKQASM 0.1;
@@ -125,6 +131,99 @@ def test_each_case_is_checked_on_its_own_branch(tmp_path):
         {"0": "0", "1": "1"},
     )
     assert all(kernel.status == "VERIFIED" for kernel in report.kernels)
+
+
+def test_cache_reuses_identity_and_whole_fixup_verdicts(tmp_path, monkeypatch, caplog):
+    _require_backends()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    caplog.set_level(logging.INFO, logger="qstack.verification")
+    step = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
+    fixup = _fixup(step)
+    cold = verify(step)
+    assert cold.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
+    assert f"rule cache miss {fixup.id} quivalence" in caplog.text
+    with closing(sqlite3.connect(tmp_path / "qstack" / "rule-verdicts.sqlite3")) as db:
+        rows = db.execute("SELECT rule_id, backend, backend_version FROM rule_verdicts").fetchall()
+    backends = installed_rule_backends()
+    assert {(backend, v) for rule, backend, v in rows if rule == fixup.id} == {
+        (backend.name, backend.version) for backend in backends if backend.name in ("pauliverse", "quivalence")
+    }
+    identities = {rule.id for rule in step.witness.rules if rule.kind == "identity"}
+    assert identities
+    assert {(rule, v) for rule, backend, v in rows if backend == "structural"} == {
+        (rule, version("qstack")) for rule in identities
+    }
+    assert len(rows) == len(identities) + 2
+
+    def check_structure(rule, *args):
+        assert rule.kind != "identity"
+        return check_structural_rule(rule, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("qstack.verification.verifier.check_structural_rule", check_structure)
+        patch.setattr(ExternalRuleBackend, "check", lambda *_: pytest.fail("cached backend ran"))
+        caplog.clear()
+        assert verify(step) == cold
+        assert f"rule cache hit {fixup.id} quivalence" in caplog.text
+        assert "rule cache miss" not in caplog.text
+
+    monkeypatch.setattr(t_injection, "SOp", ZOp)
+    changed = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
+    assert _fixup(changed).id != fixup.id
+    caplog.clear()
+    assert verify(changed).status == "REFUTED"
+    assert f"rule cache miss {_fixup(changed).id} quivalence" in caplog.text
+
+
+def test_fixup_ids_are_independent_of_site_order(monkeypatch):
+    # Two distinct target patterns have the same projection because the select's
+    # annotation is part of the witness but has no effect on the backend input.
+    inject = t_injection.TInjectionLowering._inject
+
+    def compile_with_annotations(labels):
+        annotations = iter(labels)
+
+        def annotated_injection(self, source, qubit, context):
+            replacement = inject(self, source, qubit, context)
+            select = replacement.target_operations[-1]
+            select.attributes["annotation"] = StringAttr(next(annotations))
+            return replacement
+
+        monkeypatch.setattr(t_injection.TInjectionLowering, "_inject", annotated_injection)
+        step = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
+        return {
+            rule.target: rule.id for rule in step.witness.rules if rule.kind == "fixup"
+        }
+
+    first = compile_with_annotations(("a", "b", "a", "b"))
+    assert len(set(first.values())) == 2
+    assert compile_with_annotations(("b", "a", "b", "a")) == first
+
+
+def test_fixup_id_includes_a_nested_helper_body():
+    source = compile_qasm(_FOUR_T)
+    step = lower_t_injection(source, CallbackRegistry())
+    rule = _fixup(step)
+    # The fixup calls outer, which calls inner. Only inner's gate changes.
+    target = rule.target
+    call = PatternOp("qstack.call", target.outputs, target.inputs, properties=(("callee", "@outer"),))
+    rule = replace(rule, target=replace(
+        target, operations=(*target.operations, call), outputs=(ValueRef("result", len(target.operations), 0),)
+    ))
+
+    def projected_id(gate):
+        helpers = compile_qasm(f"""QSTACKQASM 0.1;
+include "qstack/cliffords.inc";
+def inner(qubit q) {{ {gate} q; }}
+def outer(qubit q) {{ inner(q); }}
+qubit[1] q; bit[1] c; outer(q[0]); measure q[0] -> c[0];""")
+        module = step.module.clone()
+        for kernel in helpers.body.ops:
+            if isinstance(kernel, KernelOp) and kernel.sym_name.data in ("outer", "inner"):
+                module.body.block.add_op(kernel.clone())
+        return rule_id(rule, source, module, step.witness.encoding)
+
+    assert projected_id("h") != projected_id("x")
 
 
 def _mistake(monkeypatch, *, tags=None, cases=None, correction=None):

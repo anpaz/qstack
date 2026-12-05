@@ -65,6 +65,17 @@ class RuleResult:
     cases: tuple[CaseResult, ...] = ()
     covered_kernels: tuple[str, ...] = ()
 
+    @classmethod
+    def from_dict(cls, data: dict) -> "RuleResult":
+        data = dict(data)
+        data["sites"] = tuple(data.get("sites", ()))
+        if (attempts := data.get("attempts")) is not None:
+            data["attempts"] = tuple(BackendAttempt(**item) for item in attempts)
+        data["cases"] = tuple(CaseResult(**item) for item in data.get("cases", ()))
+        data["obligations"] = tuple(CallbackObligation(**item) for item in data.get("obligations", ()))
+        data["covered_kernels"] = tuple(data.get("covered_kernels", ()))
+        return cls(**data)
+
 
 class RuleBackend(Protocol):
     """A circuit checker with an optional `supported_encodings` tuple."""
@@ -94,6 +105,11 @@ class ExternalRuleBackend:
     @property
     def name(self) -> str:
         return self.entry_point.name
+
+    @cached_property
+    def version(self) -> str | None:
+        dist = getattr(self.entry_point, "dist", None)
+        return dist.version if dist is not None else None
 
     @cached_property
     def _checker(self):

@@ -214,6 +214,30 @@ def test_repeated_sites_check_each_rule_once():
     assert len(next(rule for rule in report.rules if rule.backend == "quivalence").sites) == 2
 
 
+def test_rule_cache_rechecks_only_the_backend_whose_version_changed(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    source, old = _program([HOp, HOp])
+    target, new = _program([])
+    step = _result(source, target, _witness(source, target, old, new), tmp_path)
+    calls = []
+
+    def backend(name, status):
+        def check(rule):
+            calls.append(name)
+            return RuleResult(rule.id, name, status, name)
+        return SimpleNamespace(name=name, version="1", check=check)
+
+    first, second = backend("first", "UNSUPPORTED"), backend("second", "REFUTED")
+    assert verify(step, backends=(first, second)).status == "REFUTED"
+    assert calls == ["first", "second"]
+    calls.clear()
+    assert verify(step, backends=(first, second)).status == "REFUTED"
+    assert calls == []
+    second.version = "2"
+    assert verify(step, backends=(first, second)).status == "REFUTED"
+    assert calls == ["second"]
+
+
 def test_report_distinguishes_available_backends_from_invocations(tmp_path, monkeypatch):
     source, old = _program([HOp, HOp])
     target, new = _program([])

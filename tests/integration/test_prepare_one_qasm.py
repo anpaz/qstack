@@ -1,6 +1,8 @@
 """Phase 3b tests: lower the parsed surface tree to a qstack ModuleOp."""
 
 import shutil
+import subprocess
+from unittest.mock import patch
 
 import pytest
 from xdsl.dialects.builtin import ModuleOp
@@ -89,8 +91,11 @@ def test_rep3_witness_covers_widened_recursive_selector() -> None:
 def test_docket_names_selectors_and_called_kernels(tmp_path) -> None:
     result = lower_rep3_bit(_module(PREPARE_ONE), CallbackRegistry())
     output = tmp_path / "docket.html"
-    generate_docket(result, output, witness_only=True)
+    with patch("qstack.verification.docket.subprocess.run", wraps=subprocess.run) as dot:
+        generate_docket(result, output, witness_only=True)
+    dot.assert_called_once()
     html = output.read_text()
+    assert html.count("<svg ") == len(result.witness.kernels) + 2 * len(result.witness.rules)
 
     for name in ("select @repeat_until_one", "call @prepare_one"):
         label = f"{name} → {name}"

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+import json
+from dataclasses import asdict, replace
+from hashlib import sha256
 
 from xdsl.context import Context
 from xdsl.dialects.builtin import DenseArrayBase, ModuleOp, SymbolRefAttr, i32
@@ -17,6 +19,40 @@ from qstack.verification.model import CircuitRule, InstrumentRule, Pattern, Rule
 from qstack.verification.patterns import QUBIT, extract_pattern, has_qubits, pattern_circuit
 from qstack.verification.plugins import RuleResult
 from qstack.verification.witness_check import _callback_sources
+
+
+def rule_id(
+    rule: Rule,
+    source: ModuleOp,
+    target: ModuleOp,
+    encoding: Encoding,
+    *,
+    projected: CircuitRule | InstrumentRule | None = None,
+) -> str:
+    """Identify the witness definition and any expanded fixup it asks a backend to check."""
+    definition = {
+        "kind": rule.kind,
+        "callee": rule.callee,
+        "source": asdict(rule.source),
+        "target": asdict(rule.target),
+    }
+    if rule.case_tags:
+        definition["case_tags"] = [asdict(tag) for tag in sorted(rule.case_tags, key=lambda tag: tag.label)]
+    if not encoding.is_identity:
+        definition["encoding"] = asdict(encoding)
+    if rule.kind == "fixup":
+        if projected is None:
+            try:
+                projected = project_instrument(rule, source, target, encoding)
+            except (ValueError, KeyError):
+                # The witness still records a definition that structural verification can reject.
+                pass
+        if projected is not None:
+            instrument = asdict(projected)
+            del instrument["id"]
+            definition["instrument"] = instrument
+    payload = json.dumps(definition, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return "rule-" + sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _widen(pattern: Pattern, width: int) -> Pattern:

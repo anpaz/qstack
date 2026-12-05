@@ -6,7 +6,7 @@ from any dialect is supported and any other matrix is declined.
 """
 
 from functools import lru_cache
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from itertools import product
 
 import numpy as np
@@ -286,7 +286,11 @@ def _fixup(rule, code, encoder):
 
 def verify_rule(rule):
     """Entry point for gate, allocation, measurement, and fixup rules."""
-    verdict = dict(rule=rule["id"], backend="pauliverse", backend_version=version("paulimer"))
+    try:
+        backend_version = version("qstack-pauliverse-verifier")
+    except PackageNotFoundError:
+        backend_version = None
+    verdict = dict(rule=rule["id"], backend="pauliverse", backend_version=backend_version)
     try:
         code = rule.get("encoding", _IDENTITY)
         encoder = _encoding_clifford(code)

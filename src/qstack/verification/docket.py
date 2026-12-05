@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections import defaultdict
@@ -38,7 +39,6 @@ _RULE_MARKS = {"VERIFIED": "✓", "REFUTED": "×", "UNSUPPORTED": "?", "NOT_CHEC
 class _Graph:
     def __init__(self, *, direction: str = "LR") -> None:
         self.lines = [
-            "digraph {",
             f'graph [rankdir={direction}, bgcolor="transparent", pad=0.15, nodesep=0.26]',
             'node [shape=box, style="rounded,filled", fontname="sans-serif", fontsize=12]',
             'edge [fontname="sans-serif", fontsize=10, arrowsize=0.65]',
@@ -54,16 +54,30 @@ class _Graph:
         props = ", ".join(f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in attributes.items())
         self.lines.append(f"{expression} [{props}]")
 
-    def svg(self, dot: str, identifier: str) -> str:
-        result = subprocess.run(
-            [dot, "-Tsvg", f"-Gid={identifier}"],
-            input="\n".join([*self.lines, "}"]),
-            capture_output=True,
-            encoding="utf-8",
-        )
-        if result.returncode or "<svg " not in result.stdout:
-            raise ValueError(f"Graphviz could not draw {identifier}: {result.stderr.strip()}")
-        return result.stdout[result.stdout.index("<svg ") :]
+    def to_dot(self, identifier: str) -> str:
+        return "\n".join(["digraph {", f"graph [id={json.dumps(identifier)}]", *self.lines, "}"])
+
+
+def _render_graphs(dot: str, graphs: dict[str, _Graph]) -> dict[str, str]:
+    if not graphs:
+        return {}
+    result = subprocess.run(
+        [dot, "-Tsvg"],
+        input="\n".join(graph.to_dot(identifier) for identifier, graph in graphs.items()),
+        capture_output=True,
+        encoding="utf-8",
+    )
+    if result.returncode:
+        raise ValueError(f"Graphviz could not draw the Docket diagrams: {result.stderr.strip()}")
+    # Graphviz emits a complete SVG document for each input graph, in order.
+    svgs = re.findall(r"<svg\b.*?</svg>", result.stdout, re.DOTALL)
+    if len(svgs) != len(graphs):
+        raise ValueError(f"Graphviz rendered {len(svgs)} of {len(graphs)} Docket diagrams")
+    # Keep the graph IDs stable when Graphviz prefixes them with a page number.
+    return {
+        identifier: re.sub(r'<g id="page\d+,\d+_', '<g id="', svg, count=1)
+        for identifier, svg in zip(graphs, svgs, strict=True)
+    }
 
 
 def _wire_label(typ: str, width: int = 1) -> tuple[str, str]:
@@ -296,7 +310,7 @@ def _rule_panel(
     report: RuleResult | None,
     sites: list[Claim],
     kernel_links: dict[str, str],
-    dot: str,
+    svgs: dict[str, str],
     link: str,
     missing_status: str | None,
 ) -> tuple[str, list[tuple[str, str, str]]]:
@@ -340,8 +354,8 @@ def _rule_panel(
         backend += f'<details><summary>Correction cases</summary><ul class="sites">{cases}</ul></details>'
     diagrams = "".join(
         f'<section><h3>{side} pattern</h3><div class="graph-frame" role="region" '
-        f'aria-label="{side} pattern" tabindex="0">{_pattern_graph(pattern).svg(dot, f"{link}-{side}")}</div></section>'
-        for side, pattern in (("Source", rule.source), ("Target", rule.target))
+        f'aria-label="{side} pattern" tabindex="0">{svgs[f"{link}-{side}"]}</div></section>'
+        for side in ("Source", "Target")
     )
     site_rows = []
     for claim in sites:
@@ -487,21 +501,17 @@ def generate_docket(
         source_hosts = _host_tracks(snapshots["source"], claims_by_kernel, rules, "source")
         target_hosts = _host_tracks(snapshots["target"], claims_by_kernel, rules, "target")
 
+        graphs: dict[str, _Graph] = {}
+        statuses_by_kernel = {}
         for i, boundary in enumerate(witness.kernels):
             name = boundary.name
-            link = f"kernel-{i}"
             claims = claims_by_kernel[name]
-            check = kernel_results.get(name)
-            status = check.status if check else missing_kernel_status
-            detail = escape(check.detail) if check else ""
-            if report and not check:
-                detail = "No claim graph verdict recorded for this kernel"
-            used_rules = {claim.rule for claim in claims}
             rule_statuses = {
-                rule: rule_results[rule].status if rule in rule_results else missing_status for rule in used_rules
+                rule: rule_results[rule].status if rule in rule_results else missing_status
+                for rule in {claim.rule for claim in claims}
             }
-            checked_rules = sum(verdict == "VERIFIED" for verdict in rule_statuses.values())
-            graph = _claim_graph(
+            statuses_by_kernel[name] = rule_statuses
+            graphs[f"kernel-{i}-graph"] = _claim_graph(
                 boundary,
                 claims,
                 witness,
@@ -511,7 +521,23 @@ def generate_docket(
                 target_hosts.get(name, {}),
                 rule_statuses=rule_statuses,
             )
-            rule_count = f"{checked_rules}/{len(used_rules)} rules verified" if report else ""
+        for i, rule in enumerate(witness.rules):
+            graphs[f"rule-{i}-Source"] = _pattern_graph(rule.source)
+            graphs[f"rule-{i}-Target"] = _pattern_graph(rule.target)
+        svgs = _render_graphs(dot, graphs)
+
+        for i, boundary in enumerate(witness.kernels):
+            name = boundary.name
+            link = f"kernel-{i}"
+            claims = claims_by_kernel[name]
+            check = kernel_results.get(name)
+            status = check.status if check else missing_kernel_status
+            detail = escape(check.detail) if check else ""
+            if report and not check:
+                detail = "No claim graph verdict recorded for this kernel"
+            rule_statuses = statuses_by_kernel[name]
+            checked_rules = sum(verdict == "VERIFIED" for verdict in rule_statuses.values())
+            rule_count = f"{checked_rules}/{len(rule_statuses)} rules verified" if report else ""
             graph_summary = " · ".join(filter(None, (f"{len(claims)} claims", rule_count)))
             check_detail = f"<p>{detail}</p>" if detail else ""
             coverage = f'<span class="rule-count muted">{rule_count}</span>' if rule_count else ""
@@ -526,14 +552,14 @@ def generate_docket(
   </div>
   {_rule_legend(set(rule_statuses.values()))}
   <div class="graph-frame" role="region" aria-label="Claim graph for @{escape(name)}" tabindex="0">
-    {graph.svg(dot, f"{link}-graph")}
+    {svgs[f"{link}-graph"]}
   </div>
 </section>""")
         for i, rule in enumerate(witness.rules):
             link = f"rule-{i}"
             verdict = rule_results.get(rule.id)
             rule_entries.append((link, _rule_name(rule), _status(verdict.status if verdict else missing_status)))
-            panel, obligations = _rule_panel(rule, verdict, claims_by_rule[rule.id], kernel_links, dot, link, missing_status)
+            panel, obligations = _rule_panel(rule, verdict, claims_by_rule[rule.id], kernel_links, svgs, link, missing_status)
             panels.append(panel)
             obligation_entries.extend(obligations)
 

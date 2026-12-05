@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qstack-pauliverse-verifier"
-version = "0.1.0"
+version = "0.1.1"
 description = "Pauliverse checker for qstack stabilizer rules"
 requires-python = ">=3.12"
-dependencies = ["numpy>=1.26", "paulimer>=0.2.10,<0.3"]
+dependencies = ["numpy==2.5.2", "paulimer==0.2.10", "binar==0.1.9"]
 
 [project.entry-points."qstack.rule_verifiers"]
 pauliverse = "pauliverse_verifier:verify_rule"

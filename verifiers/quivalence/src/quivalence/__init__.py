@@ -14,11 +14,11 @@ from typing import Any, Mapping
 import numpy as np
 
 
-def _version() -> str:
+def _version() -> str | None:
     try:
         return version("quivalence")
     except PackageNotFoundError:
-        return "0.1.0"
+        return None
 
 
 def _embedded(gate: Mapping[str, Any], width: int) -> np.ndarray:

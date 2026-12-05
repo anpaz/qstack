@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
-from dataclasses import asdict
+from dataclasses import replace
 from typing import TYPE_CHECKING, Mapping, Sequence
 
 from xdsl.dialects.builtin import ModuleOp
@@ -12,8 +10,9 @@ from xdsl.ir import BlockArgument, OpResult, SSAValue
 
 from qstack.dialect.core import CallOp, KernelOp
 from qstack.encoding import Encoding
-from qstack.verification.witness_check import _KernelSide, _pattern_at, _callback_sources, _pattern_sources
 from qstack.verification.model import Claim, Edge, KernelBoundary, Rule, ValueRef, Witness
+from qstack.verification.rules import rule_id
+from qstack.verification.witness_check import _KernelSide, _pattern_at, _callback_sources, _pattern_sources
 
 if TYPE_CHECKING:
     from qstack.passes.contracts import Replacement
@@ -59,7 +58,7 @@ def witness_from_replacements(
     source_hosts, target_hosts = _callback_sources(source), _pattern_sources(source, target)
     all_edges: list[Edge] = []
     all_boundaries: list[KernelBoundary] = []
-    all_rules: dict[str, Rule] = {}
+    all_rules: dict[Rule, Rule] = {}
     for kernel_name in source_kernels:
         old_kernel, new_kernel = source_kernels[kernel_name], target_kernels[kernel_name]
         old_side, new_side = _KernelSide(old_kernel), _KernelSide(new_kernel)
@@ -105,21 +104,11 @@ def witness_from_replacements(
             callee = (
                 source_op.callee.root_reference.data if kind == "inline" and isinstance(source_op, CallOp) else None
             )
-            definition = {"kind": kind, "callee": callee, "source": asdict(old_pattern), "target": asdict(new_pattern)}
             case_tags = tuple(sorted(replacement.case_tags, key=lambda tag: tag.label))
-            if case_tags:
-                definition["case_tags"] = [asdict(tag) for tag in case_tags]
-            if not encoding.is_identity:
-                definition["encoding"] = asdict(encoding)
-            payload = json.dumps(
-                definition,
-                sort_keys=True,
-                separators=(",", ":"),
-                allow_nan=False,
-            )
-            rule_id = "rule-" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
-            all_rules.setdefault(rule_id, Rule(rule_id, old_pattern, new_pattern, kind, callee, case_tags))
-            all_claims.append(Claim(node_id, kernel_name, rule_id, source_ops, target_ops, inputs, outputs))
+            rule = Rule("", old_pattern, new_pattern, kind, callee, case_tags)
+            if rule not in all_rules:
+                all_rules[rule] = replace(rule, id=rule_id(rule, source, target, encoding))
+            all_claims.append(replace(provisional, rule=all_rules[rule].id))
         all_edges.extend(local_edges.values())
 
     return Witness.bind(

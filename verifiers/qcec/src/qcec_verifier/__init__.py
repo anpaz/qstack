@@ -44,7 +44,16 @@ class QCECVerifier:
     def check(self, rule: Mapping[str, Any]) -> dict[str, Any]:
         """Check one rule; return a JSON-compatible verdict."""
         rule_id = str(rule.get("id", "<unknown>"))
-        common = {"rule": rule_id, "backend": "qcec", "configuration": self.configuration}
+        try:
+            backend_version = version("qstack-qcec-verifier")
+        except PackageNotFoundError:
+            backend_version = None
+        common = {
+            "rule": rule_id,
+            "backend": "qcec",
+            "backend_version": backend_version,
+            "configuration": self.configuration,
+        }
         try:
             source_rule, target_rule = rule["source"], rule["target"]
             if int(source_rule["width"]) != int(target_rule["width"]):
@@ -67,14 +76,7 @@ class QCECVerifier:
             status = "REFUTED"
         else:
             status = "UNSUPPORTED"
-        try:
-            backend_version = version("mqt.qcec")
-        except PackageNotFoundError:
-            backend_version = None
-        return {
-            **common, "status": status, "detail": str(result),
-            "raw_result": raw, "backend_version": backend_version,
-        }
+        return {**common, "status": status, "detail": str(result), "raw_result": raw}
 
 
 def verify_rule(rule: Mapping[str, Any]) -> dict[str, Any]:

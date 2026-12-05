@@ -376,7 +376,7 @@ def case_instruments(
     before, after = rule.target.operations[:position], rule.target.operations[position + 1 :]
     defaults = None
     result = []
-    for label, case in selection.cases.items():
+    for label, case in sorted(selection.cases.items()):
         if case.is_default:
             if defaults is None:
                 defaults = default_branches(selection)

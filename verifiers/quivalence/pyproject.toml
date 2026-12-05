@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quivalence"
-version = "0.1.0"
+version = "0.1.1"
 description = "Standalone dense-matrix verifier for serialized quantum circuit rules"
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = ["numpy>=1.26"]
+dependencies = ["numpy==2.5.2"]
 
 [project.optional-dependencies]
 dev = ["pytest>=9"]
