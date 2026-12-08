@@ -6,7 +6,8 @@ import logging
 
 import stim
 
-from qstack.runtime.qpu import GateApplication, PreparationApplication
+from qstack.runtime.analysis import stim_gate_name
+from qstack.runtime.qpu import GateApplication
 
 logger = logging.getLogger("qstack")
 
@@ -61,24 +62,8 @@ class StimQPU:
             gate.op.name.rsplit(".", 1)[-1],
             list(qubits),
         )
-        if gate.op.name == "qec.syndrome_extraction":
-            pass
-        elif gate.op.name == "cliffords.h":
-            self._sim.h(*qubits)
-        elif gate.op.name == "cliffords.x":
-            self._sim.x(*qubits)
-        elif gate.op.name == "cliffords.y":
-            self._sim.y(*qubits)
-        elif gate.op.name == "cliffords.z":
-            self._sim.z(*qubits)
-        elif gate.op.name == "cliffords.s":
-            self._sim.s(*qubits)
-        elif gate.op.name == "cliffords.cx":
-            self._sim.cx(*qubits)
-        elif gate.op.name == "cliffords.cz":
-            self._sim.cz(*qubits)
-        else:
+        name = stim_gate_name(gate.op)
+        if name is None:
             raise RuntimeError(f"StimQPU does not support gate {gate.op.name}")
-
-    def prepare(self, preparation: PreparationApplication) -> None:
-        raise RuntimeError(f"StimQPU does not support preparation {preparation.op.name}")
+        if name != "I":
+            getattr(self._sim, name.lower())(*qubits)

@@ -2,24 +2,25 @@
 
 ``magic.t`` is the T gate. ``magic.t_state`` prepares a fresh qubit in
 ``T|+>``, the state T-injection consumes to apply a T gate with Clifford
-operations only. A program that includes ``cliffords`` and ``magic`` is a
-Clifford+T program. Programs write the gate; only compiler passes create the
-state.
+operations only; it is defined as ``alloc; h; t``. A program that includes
+``cliffords`` and ``magic`` is a Clifford+T program. Programs write the gate;
+only compiler passes create the state.
 """
 
 from __future__ import annotations
 
 import numpy as np
-from xdsl.ir import Dialect, SSAValue
+from collections.abc import Sequence
+
+from xdsl.ir import Dialect, Operation, SSAValue
 from xdsl.irdl import IRDLOperation, irdl_op_definition, operand_def, result_def
 
-from qstack.dialect.core import QubitType
+from qstack.dialect.cliffords import HOp
+from qstack.dialect.core import AllocOp, QubitType
 
 _OMEGA = np.exp(1j * np.pi / 4)
 T_MAT = np.array([[1.0, 0.0], [0.0, _OMEGA]], dtype=complex)
 T_MAT.setflags(write=False)
-T_STATE = np.array([1.0, _OMEGA], dtype=complex) / np.sqrt(2)
-T_STATE.setflags(write=False)
 
 
 @irdl_op_definition
@@ -53,8 +54,12 @@ class TStateOp(IRDLOperation):
     def __init__(self) -> None:
         super().__init__(result_types=[QubitType()])
 
-    def state(self) -> np.ndarray:
-        return T_STATE
+    def definition(self, operands: Sequence[SSAValue]) -> tuple[list[Operation], list[SSAValue]]:
+        """A fresh qubit, then H and T: ``T H |0> = T|+>``."""
+        allocation = AllocOp()
+        h = HOp(allocation.result)
+        t = TOp(h.result)
+        return [allocation, h, t], [t.result]
 
 
 Magic = Dialect("magic", [TOp, TStateOp], [])

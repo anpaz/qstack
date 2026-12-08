@@ -7,8 +7,8 @@ position in the group.
 
 Measurement consumes all three physical qubits and passes their results to a
 majority-vote decoder, which returns the one source-level bit.  Each logical
-syndrome extraction measures the two Z checks and applies the X correction the
-syndrome selects.
+syndrome extraction measures each of the two Z checks in turn and applies its
+X destabilizer when it gives 1.
 """
 
 from __future__ import annotations

@@ -17,10 +17,11 @@ from qstack.passes import t_injection
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.runtime.analysis import check_stim_compatible
 from qstack.surface import compile_qasm
-from qstack.verification import installed_rule_backends, verify
+from qstack.verification import installed_rule_backends
 from qstack.verification.model import CaseTag, PatternOp, ValueRef
 from qstack.verification.plugins import ExternalRuleBackend
 from qstack.verification.rules import check_structural_rule, rule_id
+from qstack.verification.verifier import _check_step
 
 # H T^4 H = H Z H = X, so the program always measures 1.
 _FOUR_T = """QSTACKQASM 0.1;
@@ -94,14 +95,14 @@ qubit[1] q; bit[1] c; h q[0]; measure q[0] -> c[0];""")
     step = lower_t_injection(source, CallbackRegistry())
     assert not any(isinstance(op, SelectorOp) for op in step.module.body.ops)
     assert [op.sym_name.data for op in step.module.body.ops if isinstance(op, KernelOp)] == ["main"]
-    assert verify(step).status == "VERIFIED"
+    assert _check_step(step).status == "VERIFIED"
 
 
 def test_each_case_is_checked_on_its_own_branch(tmp_path):
     _require_backends()
     step = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
     rule = _fixup(step)
-    assert rule.case_tags == (CaseTag("0", outcomes=((0, 0),)), CaseTag("1", outcomes=((0, 1),)))
+    assert rule.case_tags == (CaseTag(0, "done", ((0, 0),)), CaseTag(0, "fixup", ((0, 1),)))
     # The four injections are four claims of one rule, checked once.
     assert sum(claim.rule == rule.id for claim in step.witness.claims) == 4
     # Tags describe the claim, so the IR has none.
@@ -110,13 +111,13 @@ def test_each_case_is_checked_on_its_own_branch(tmp_path):
     saved = step.save(tmp_path / "t-injection.json")
     loaded = CompilationResult.load(saved.artifact_path)
     assert _fixup(loaded).case_tags == rule.case_tags
-    report = verify(loaded)
+    report = _check_step(loaded)
     assert report.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
     (verdict,) = (item for item in report.rules if item.rule == rule.id)
     assert verdict.status == "VERIFIED"
     assert {case.label: case.detail for case in verdict.cases} == {
-        "0": "keeps the logical action when bit 0 is 0",
-        "1": "keeps the logical action when bit 0 is 1",
+        "done": "keeps the logical action when bit 0 is 0",
+        "fixup": "keeps the logical action when bit 0 is 1",
     }
     # Pauliverse cannot run T; Quivalence checks each case's branch with matrices.
     assert {(attempt.backend, attempt.status) for attempt in verdict.attempts} == {
@@ -128,7 +129,7 @@ def test_each_case_is_checked_on_its_own_branch(tmp_path):
     assert (obligation.kind, obligation.symbol, obligation.outcomes) == (
         "selector",
         "t_injection.1:correction",
-        {"0": "0", "1": "1"},
+        {"0": "done", "1": "fixup"},
     )
     assert all(kernel.status == "VERIFIED" for kernel in report.kernels)
 
@@ -139,7 +140,7 @@ def test_cache_reuses_identity_and_whole_fixup_verdicts(tmp_path, monkeypatch, c
     caplog.set_level(logging.INFO, logger="qstack.verification")
     step = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
     fixup = _fixup(step)
-    cold = verify(step)
+    cold = _check_step(step)
     assert cold.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
     assert f"rule cache miss {fixup.id} quivalence" in caplog.text
     with closing(sqlite3.connect(tmp_path / "qstack" / "rule-verdicts.sqlite3")) as db:
@@ -163,7 +164,7 @@ def test_cache_reuses_identity_and_whole_fixup_verdicts(tmp_path, monkeypatch, c
         patch.setattr("qstack.verification.verifier.check_structural_rule", check_structure)
         patch.setattr(ExternalRuleBackend, "check", lambda *_: pytest.fail("cached backend ran"))
         caplog.clear()
-        assert verify(step) == cold
+        assert _check_step(step) == cold
         assert f"rule cache hit {fixup.id} quivalence" in caplog.text
         assert "rule cache miss" not in caplog.text
 
@@ -171,7 +172,7 @@ def test_cache_reuses_identity_and_whole_fixup_verdicts(tmp_path, monkeypatch, c
     changed = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
     assert _fixup(changed).id != fixup.id
     caplog.clear()
-    assert verify(changed).status == "REFUTED"
+    assert _check_step(changed).status == "REFUTED"
     assert f"rule cache miss {_fixup(changed).id} quivalence" in caplog.text
 
 
@@ -191,9 +192,7 @@ def test_fixup_ids_are_independent_of_site_order(monkeypatch):
 
         monkeypatch.setattr(t_injection.TInjectionLowering, "_inject", annotated_injection)
         step = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
-        return {
-            rule.target: rule.id for rule in step.witness.rules if rule.kind == "fixup"
-        }
+        return {rule.target: rule.id for rule in step.witness.rules if rule.kind == "fixup"}
 
     first = compile_with_annotations(("a", "b", "a", "b"))
     assert len(set(first.values())) == 2
@@ -207,9 +206,12 @@ def test_fixup_id_includes_a_nested_helper_body():
     # The fixup calls outer, which calls inner. Only inner's gate changes.
     target = rule.target
     call = PatternOp("qstack.call", target.outputs, target.inputs, properties=(("callee", "@outer"),))
-    rule = replace(rule, target=replace(
-        target, operations=(*target.operations, call), outputs=(ValueRef("result", len(target.operations), 0),)
-    ))
+    rule = replace(
+        rule,
+        target=replace(
+            target, operations=(*target.operations, call), outputs=(ValueRef("result", len(target.operations), 0),)
+        ),
+    )
 
     def projected_id(gate):
         helpers = compile_qasm(f"""QSTACKQASM 0.1;
@@ -244,62 +246,64 @@ def _mistake(monkeypatch, *, tags=None, cases=None, correction=None):
 
         monkeypatch.setattr(t_injection.TInjectionLowering, "prepare_run", prepare_run)
     step = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
-    report = verify(step)
-    (verdict,) = (item for item in report.rules if item.cases)
+    report = _check_step(step, cache=False)
+    (verdict,) = (item for item in report.rules if item.rule == _fixup(step).id)
     return report, verdict
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "refuted"),
-    [
-        ({"correction": ZOp}, {"1"}),
-        ({"tags": (CaseTag("0", outcomes=((0, 1),)), CaseTag("1", outcomes=((0, 0),)))}, {"0", "1"}),
-    ],
+    "kwargs",
+    [{"correction": ZOp}, {"tags": (CaseTag(0, "done", ((0, 1),)), CaseTag(0, "fixup", ((0, 0),)))}],
     ids=["wrong-correction", "swapped-tags"],
 )
-def test_a_case_that_is_wrong_on_its_branch_is_refuted(kwargs, refuted, monkeypatch):
+def test_a_case_that_is_wrong_on_its_branch_is_refuted(kwargs, monkeypatch):
     _require_backends()
     report, verdict = _mistake(monkeypatch, **kwargs)
     assert report.status == "REFUTED"
-    assert verdict.status == "REFUTED"
-    assert {case.label for case in verdict.cases if case.status == "REFUTED"} == refuted
-    assert all(
-        case.detail.startswith("does not keep the logical action when bit 0 is")
-        for case in verdict.cases
-        if case.status == "REFUTED"
-    )
+    assert (verdict.status, verdict.backend) == ("REFUTED", "quivalence")
+    assert verdict.detail.startswith("on measurement outcome")
 
 
-def test_a_branch_no_case_claims_is_refuted(monkeypatch):
+@pytest.mark.parametrize("cases", [{"done"}, {"done", "fixup"}], ids=["one-case", "untagged-case"])
+def test_a_branch_no_case_is_tagged_for_is_unsupported(cases, monkeypatch):
+    # The core does not check coverage: every backend declines the branch.
     _require_backends()
-    report, verdict = _mistake(monkeypatch, tags=(CaseTag("0", outcomes=((0, 0),)),), cases={"0"})
-    assert report.status == "REFUTED"
-    assert verdict.status == "REFUTED"
-    assert verdict.detail == "no case claims the branch where the select's bits are 1"
-    # The one case is still right on its own branch.
-    assert [case.status for case in verdict.cases] == ["VERIFIED"]
-
-
-def test_a_default_covers_the_branch_the_tags_leave(monkeypatch):
-    _require_backends()
-    report, verdict = _mistake(monkeypatch, tags=(CaseTag("0", outcomes=((0, 0),)),))
-    assert report.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
-    assert {case.label: case.detail for case in verdict.cases} == {
-        "0": "keeps the logical action when bit 0 is 0",
-        "1": "keeps the logical action on every branch no other case claims",
+    report, verdict = _mistake(monkeypatch, tags=(CaseTag(0, "done", ((0, 0),)),), cases=cases)
+    assert report.status == "UNSUPPORTED"
+    assert verdict.status == "UNSUPPORTED"
+    assert {attempt.status for attempt in verdict.attempts} == {"UNSUPPORTED"}
+    assert "no case of @t_injection.1:correction is tagged for its bits 1" in {
+        attempt.detail for attempt in verdict.attempts
     }
-    (obligation,) = verdict.obligations
-    assert obligation.outcomes == {"0": "0", "1": "1"}
 
 
-def test_only_a_fixup_rule_tags_select_cases():
+@pytest.mark.parametrize(
+    ("tags", "message"),
+    [
+        ((CaseTag(0, "done", ()), CaseTag(0, "fixup", ((0, 1),))), "claim the same value"),
+        ((CaseTag(1, "done", ((0, 0),)),), "names select 1, but the rule has 1"),
+        ((CaseTag(0, "2", ((0, 0),)),), "does not name a case of select 0"),
+        ((CaseTag(0, "done", ((1, 0),)),), "assumes outcomes select 0 cannot have"),
+    ],
+    ids=["overlap", "no-such-select", "no-such-case", "no-such-bit"],
+)
+def test_a_malformed_tag_is_refuted(tags, message):
+    source = compile_qasm(_FOUR_T)
+    step = lower_t_injection(source, CallbackRegistry())
+    forged = replace(_fixup(step), case_tags=tags)
+    verdict = check_structural_rule(forged, source, step.module, step.witness.encoding)
+    assert verdict.status == "REFUTED"
+    assert message in verdict.detail
+
+
+def test_only_a_preparation_or_a_fixup_rule_tags_select_cases():
     source = compile_qasm(_FOUR_T)
     step = lower_t_injection(source, CallbackRegistry())
     identity = next(rule for rule in step.witness.rules if rule.kind == "identity")
-    tagged = replace(identity, case_tags=(CaseTag("0"),))
+    tagged = replace(identity, case_tags=(CaseTag(0, "done", ()),))
     verdict = check_structural_rule(tagged, source, step.module, step.witness.encoding)
     assert verdict.status == "REFUTED"
-    assert verdict.detail == "only a fixup rule tags the cases of a select"
+    assert verdict.detail == "only a preparation or a fixup rule tags the cases of a select"
 
 
 def test_steane_after_injection_encodes_the_magic_states():
@@ -314,7 +318,7 @@ def test_steane_after_injection_encodes_the_magic_states():
     assert all(op.preparation.data == "magic.t_state" and len(op.results) == 7 for op in encoded)
     assert all(op.encoding == step.witness.encoding for op in encoded)
 
-    report = verify(step)
+    report = _check_step(step)
     assert report.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
     (widening,) = (rule for rule in step.witness.rules if rule.source.operations[0].name == "magic.t_state")
     (verdict,) = (item for item in report.rules if item.rule == widening.id)
@@ -354,7 +358,7 @@ def test_a_t_in_a_recursive_kernel_verifies_through_steane():
     _require_backends()
     registry = CallbackRegistry()
     injected = lower_t_injection(compile_qasm(_PREPARE_ONE), registry)
-    assert verify(injected).status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
+    assert _check_step(injected).status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
     # The select, the recursive call and main's call each reach the selector
     # through @prepare_one; both calls are claims of one identity rule.
     kinds = {rule.id: rule.kind for rule in injected.witness.rules}
@@ -363,4 +367,4 @@ def test_a_t_in_a_recursive_kernel_verifies_through_steane():
     assert len(copied) == 3 and {kinds[claim.rule] for claim in copied} == {"identity"}
 
     encoded = lower_steane(inject_syndrome_extraction(injected), registry)
-    assert verify(encoded).status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
+    assert _check_step(encoded).status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"

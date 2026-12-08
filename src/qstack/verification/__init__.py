@@ -16,11 +16,12 @@ from qstack.verification.model import (
     Witness,
 )
 from qstack.verification.plugins import BackendAttempt, RuleResult, installed_rule_backends
-from qstack.verification.verifier import VerificationReport, verify
+from qstack.verification.verifier import CheckedCompilation, VerificationError, VerificationReport, verify
 from qstack.verification.witness_check import KernelResult
 
 __all__ = [
     "BackendAttempt",
+    "CheckedCompilation",
     "Circuit",
     "CircuitRule",
     "Claim",
@@ -33,6 +34,7 @@ __all__ = [
     "Rule",
     "RuleResult",
     "ValueRef",
+    "VerificationError",
     "VerificationReport",
     "Witness",
     "generate_docket",

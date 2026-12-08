@@ -12,7 +12,7 @@ from qstack.dialect.core import AllocOp, CallOp, DecodeOp, DecoderOp, KernelOp, 
 from qstack.passes import inline
 from qstack.passes.contracts import Replacement
 from qstack.passes.inline import InlineCalls
-from qstack.verification import verify
+from qstack.verification.verifier import _check_step
 
 
 def _main_block():
@@ -56,7 +56,7 @@ def test_inline_copies_callback_body_and_fresh_allocations(tmp_path):
     inline = next(rule for rule in result.witness.rules if rule.kind == "inline")
     assert inline.callee == "worker"
     assert any(op.name == "qstack.alloc" for op in inline.target.operations)
-    report = verify(CompilationResult.load(result.artifact_path), backends=())
+    report = _check_step(CompilationResult.load(result.artifact_path), backends=())
     assert report.status == "VERIFIED"
     assert {item.kernel: item.status for item in report.kernels} == {
         "worker": "VERIFIED",
@@ -83,7 +83,7 @@ def test_inline_source_is_the_original_callee_even_when_callee_is_also_inlined()
         ]
     )
     result = InlineCalls().run(CompilationResult.from_module(source))
-    assert verify(result, backends=()).status == "VERIFIED"
+    assert _check_step(result, backends=()).status == "VERIFIED"
     rule = next(rule for rule in result.witness.rules if rule.kind == "inline" and rule.callee == "worker")
     assert [op.name for op in rule.target.operations] == ["qstack.call"]
 
@@ -102,7 +102,7 @@ def test_inline_handles_empty_forwarding_callee():
         ]
     )
     result = InlineCalls().run(CompilationResult.from_module(source))
-    assert verify(result, backends=()).status == "VERIFIED"
+    assert _check_step(result, backends=()).status == "VERIFIED"
     assert not next(rule for rule in result.witness.rules if rule.kind == "inline").target.operations
 
 
@@ -122,7 +122,7 @@ def test_recursive_inlining_is_one_layer():
         ]
     )
     result = InlineCalls().run(CompilationResult.from_module(source))
-    assert verify(result, backends=()).status == "VERIFIED"
+    assert _check_step(result, backends=()).status == "VERIFIED"
     assert sum(isinstance(op, CallOp) for op in result.module.walk()) == 2
 
 
@@ -132,7 +132,7 @@ def test_inline_rejects_forged_callee_rule(tmp_path):
     rules = tuple(replace(rule, callee="main") if rule.kind == "inline" else rule for rule in result.witness.rules)
     witness = replace(result.witness, rules=rules)
     forged = CompilationResult.from_step(source, result.module, witness, artifact_path=tmp_path / "forged.json")
-    report = verify(forged, backends=())
+    report = _check_step(forged, backends=())
     assert report.status == "REFUTED"
     assert any("inline source" in rule.detail for rule in report.rules)
 
@@ -147,7 +147,7 @@ def test_the_pass_names_the_rule_and_the_rule_check_decides(monkeypatch):
     result = InlineCalls().run(_program())
     (rule,) = (rule for rule in result.witness.rules if rule.source.operations[0].name == "qstack.call")
     assert rule.kind == "identity"
-    report = verify(result, backends=())
+    report = _check_step(result, backends=())
     assert report.status == "REFUTED"
     (verdict,) = (item for item in report.rules if item.rule == rule.id)
     assert verdict.detail == "identity rule must pair the same single operation"

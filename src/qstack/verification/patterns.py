@@ -5,13 +5,17 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Mapping, Sequence
 
-from xdsl.ir import Operation, SSAValue
+from xdsl.context import Context
+from xdsl.ir import Attribute, Block, Operation, SSAValue
+from xdsl.parser import Parser
 
 from qstack.callbacks import resolve_callback
-from qstack.dialect.core import CallOp, DecodeOp, PreparationOp, SelectOp, UnitaryGateOp
+from qstack.dialect.core import BitType, CallOp, DecodeOp, DerivedOp, QubitType, SelectOp, UnitaryGateOp
+from qstack.dialect.registry import get_isa_op
 from qstack.verification.model import Circuit, Gate, Pattern, PatternOp, ValueRef
 
 QUBIT = "!qstack.qubit"
+_TYPES = {QUBIT: QubitType, "!qstack.bit": BitType}
 
 
 def has_qubits(pattern: Pattern) -> bool:
@@ -37,6 +41,16 @@ def canonical_pattern(pattern: Pattern) -> Pattern:
     producers backwards gives the same numbering in either case, while host
     predecessors retain the order of operations that may share callback state.
     """
+    return _canonical(pattern)[0]
+
+
+def canonical_order(pattern: Pattern) -> tuple[int, ...]:
+    """The position each of a pattern's operations takes in its canonical pattern."""
+    mapping = _canonical(pattern)[1]
+    return tuple(mapping[index] for index in range(len(pattern.operations)))
+
+
+def _canonical(pattern: Pattern) -> tuple[Pattern, dict[int, int]]:
     predecessors: dict[int, list[int]] = {}
     last: dict[str, int] = {}
     for index, op in enumerate(pattern.operations):
@@ -93,7 +107,7 @@ def canonical_pattern(pattern: Pattern) -> Pattern:
             visit(index)
     if len(mapping) != len(pattern.operations):
         raise ValueError("pattern contains operations disconnected from its outputs")
-    return Pattern(pattern.inputs, tuple(operations), outputs)
+    return Pattern(pattern.inputs, tuple(operations), outputs), mapping
 
 
 def extract_pattern(
@@ -101,8 +115,14 @@ def extract_pattern(
     inputs: Sequence[SSAValue],
     outputs: Sequence[SSAValue],
     sources: Mapping[str, set[str]],
+    *,
+    canonical: bool = True,
 ) -> Pattern:
-    """Read an actual IR fragment, its operations in block order, as a graph with numbered boundary ports."""
+    """Read an actual IR fragment, its operations in block order, as a graph with numbered boundary ports.
+
+    The graph is canonical unless ``canonical`` is false, when its operations
+    keep the fragment's order.
+    """
     refs = {value: ValueRef("arg", index) for index, value in enumerate(inputs)}
     operations: list[PatternOp] = []
     for op in region:
@@ -110,7 +130,7 @@ def extract_pattern(
             operands = tuple(refs[value] for value in op.operands)
         except KeyError as exc:
             raise ValueError("pattern operand is outside its boundary") from exc
-        gate = Gate.from_op(op, ()) if isinstance(op, (UnitaryGateOp, PreparationOp)) else None
+        gate = Gate.from_op(op, ()) if isinstance(op, UnitaryGateOp) else None
         operations.append(
             PatternOp(
                 op.name,
@@ -128,7 +148,40 @@ def extract_pattern(
         result_refs = tuple(refs[value] for value in outputs)
     except KeyError as exc:
         raise ValueError("pattern output is outside its boundary") from exc
-    return canonical_pattern(Pattern(tuple(str(value.type) for value in inputs), tuple(operations), result_refs))
+    pattern = Pattern(tuple(str(value.type) for value in inputs), tuple(operations), result_refs)
+    return canonical_pattern(pattern) if canonical else pattern
+
+
+def _type(name: str) -> Attribute:
+    try:
+        return _TYPES[name]()
+    except KeyError as exc:
+        raise ValueError(f"a definition cannot take or give {name}") from exc
+
+
+def definition_pattern(op: PatternOp, operand_types: Sequence[str]) -> Pattern | None:
+    """The definition of a pattern's operation, as a pattern on its operands, or ``None`` if it has none.
+
+    The operation is rebuilt from its name, properties and types through the
+    ISA dialect registry, so its definition comes from its dialect, never
+    from the pass.  Operations outside the registered ISA dialects, such as
+    ``qstack.alloc``, have no definition.
+    """
+    isa, _, name = op.name.partition(".")
+    try:
+        op_type = get_isa_op(isa, name)
+    except ValueError:
+        return None
+    if not issubclass(op_type, DerivedOp):
+        return None
+    block = Block(arg_types=[_type(typ) for typ in operand_types])
+    instance = op_type.create(
+        operands=list(block.args),
+        properties={key: Parser(Context(), value).parse_attribute() for key, value in op.properties},
+        result_types=[_type(typ) for typ in op.result_types],
+    )
+    operations, outputs = instance.definition(block.args)
+    return extract_pattern(operations, block.args, outputs, {})
 
 
 def pattern_circuit(pattern: Pattern) -> Circuit:

@@ -3,6 +3,12 @@
 A gate is identified by its matrix, not its name.  Conjugating each X and Z
 generator by the matrix gives the gate's Clifford tableau, so a Clifford gate
 from any dialect is supported and any other matrix is declined.
+
+A select applies, on each branch, the case tagged for the value of its bits.
+When every select has one bit, both of its values are tagged, and every case
+is a Pauli, one outcome-complete simulation covers every branch at once: each
+case is a Pauli conditioned on its bit.  Otherwise each branch is simulated
+on its own, and a reachable branch that no case is tagged for is declined.
 """
 
 from functools import lru_cache
@@ -13,6 +19,7 @@ import numpy as np
 from paulimer import (
     CliffordUnitary,
     DensePauli,
+    OutcomeCompleteSimulation,
     OutcomeSpecificSimulation,
     PauliGroup,
     SparsePauli,
@@ -124,12 +131,19 @@ def _apply_gate(sim, gate, layout, *, conjugate=False):
     sim.apply_clifford(clifford, [layout[i] for i in wires])
 
 
-def _bell_input(width, code, encoder, logical_width):
+def _simulation(kind, width):
+    """A simulation of ``width`` qubits in ``|0...0>``, outcome-specific or outcome-complete."""
+    if kind is OutcomeCompleteSimulation:
+        return OutcomeCompleteSimulation(width)
+    return OutcomeSpecificSimulation.with_zero_samples(width)
+
+
+def _bell_input(width, code, encoder, logical_width, kind=OutcomeSpecificSimulation):
     n = code["physical_qubits"]
     if width < n * logical_width or logical_width < 1:
         raise ValueError("circuit has the wrong encoded input width")
     refs = tuple(range(width, width + logical_width))
-    sim = OutcomeSpecificSimulation.with_zero_samples(width + logical_width)
+    sim = _simulation(kind, width + logical_width)
     for i, ref in enumerate(refs):
         sim.apply_clifford(encoder, [*range(i * n, (i + 1) * n), ref])
     return sim, refs
@@ -164,33 +178,87 @@ class _RandomMeasurement(Exception):
     pass
 
 
-class _ImpossibleBranch(Exception):
-    """A measurement fixed to an outcome it cannot have."""
+def _claimed_case(select, values):
+    """The case of a select tagged for the given values of its bits, if one is."""
+    for case in select["cases"]:
+        for claim in case["claims"]:
+            if all(values[bit] == value for bit, value in claim):
+                return case
+    return None
+
+
+def _pauli_letter(gate):
+    """The Pauli a one-qubit gate is, up to a phase, or ``None``."""
+    if len(gate["wires"]) != 1:
+        return None
+    u = np.array([[complex(*entry) for entry in row] for row in gate["matrix"]], dtype=complex)
+    for letter in "IXYZ":
+        p = _PAULI_MATRICES[letter]
+        overlap = np.trace(p.conj().T @ u) / 2
+        if abs(abs(overlap) - 1) < _TOLERANCE and np.allclose(u, overlap * p, atol=_TOLERANCE):
+            return letter
+    return None
+
+
+def _case_pauli(case, wires):
+    """The Pauli a case applies on the instrument's wires, up to a phase, or ``None`` if it is not one."""
+    letters = {}
+    for gate in case["circuit"]["gates"]:
+        letter = _pauli_letter(gate)
+        if letter is None:
+            return None
+        wire = wires[gate["wires"][0]]
+        # Products of Paulis on one wire stay Paulis; the phase is global to the branch.
+        _, letters[wire] = _TIMES[letters.get(wire, "I"), letter]
+    terms = [f"{letter}_{wire}" for wire, letter in sorted(letters.items()) if letter != "I"]
+    return SparsePauli(" ".join(terms)) if terms else None
+
+
+def _symbolic(target):
+    """Whether every select can be applied as Paulis conditioned on its one bit."""
+    for op in target["operations"]:
+        if "cases" not in op:
+            continue
+        if len(op["outcomes"]) != 1:
+            return False
+        if any(_claimed_case(op, (value,)) is None for value in (0, 1)):
+            return False
+        for case in op["cases"]:
+            if case["claims"] and any(_pauli_letter(gate) is None for gate in case["circuit"]["gates"]):
+                return False
+    return True
+
+
+def _run_symbolic(sim, operations, width):
+    """Apply an instrument to an outcome-complete simulation; each select becomes conditional Paulis."""
+    outcomes = []
+    for op in operations:
+        if "matrix" in op:
+            _apply_gate(sim, op, range(width))
+        elif "wire" in op:
+            outcomes.append(sim.measure(SparsePauli(f"Z_{op['wire']}")))
+        elif "cases" in op:
+            (index,) = op["outcomes"]
+            for value in (0, 1):
+                pauli = _case_pauli(_claimed_case(op, (value,)), op["wires"])
+                if pauli is not None:
+                    sim.apply_conditional_pauli(pauli, [outcomes[index]], parity=bool(value))
+        else:
+            raise ValueError("instrument operations must be gates, measurements or selects")
 
 
 def _run(sim, operations, width, samples):
-    """Apply an instrument's gates and measurements; there are no selects to resolve.
+    """Apply an instrument on the branch the samples pick, applying each select's tagged case.
 
-    A measurement with a fixed ``outcome`` keeps only the branch where it gives
-    that value.  A random one is steered there without branching; a
-    deterministic one with the other value makes the branch impossible.
+    A random measurement is steered to its sample without branching; a
+    deterministic one keeps its true bit.  A select whose bits have a value
+    no case is tagged for is declined.
     """
     outcomes = []
     random_index = 0
     for op in operations:
         if "matrix" in op:
             _apply_gate(sim, op, range(width))
-        elif "state" in op:
-            raise ValueError(f"{op['name']} prepares a state outside the stabilizer formalism")
-        elif "wire" in op and op.get("outcome") is not None:
-            fixed = op["outcome"]
-            if fixed not in (0, 1):
-                raise ValueError("a fixed measurement outcome must be 0 or 1")
-            pauli = SparsePauli(f"{'-' if fixed else ''}Z_{op['wire']}")
-            outcome = sim.measure(pauli)
-            if int(sim.outcome_vector[outcome] ^ bool(fixed)) != fixed:
-                raise _ImpossibleBranch
-            outcomes.append(fixed)
         elif "wire" in op:
             # A signed observable and a zero sample select the desired
             # eigenstate. Deterministic results still return their true bit.
@@ -202,90 +270,230 @@ def _run(sim, operations, width, samples):
                     raise _RandomMeasurement
                 random_index += 1
             outcomes.append(int(sim.outcome_vector[outcome] ^ sample))
+        elif "cases" in op:
+            values = tuple(outcomes[index] for index in op["outcomes"])
+            case = _claimed_case(op, values)
+            if case is None:
+                bits = "".join(map(str, values))
+                raise ValueError(f"no case of @{op['symbol']} is tagged for its bits {bits}")
+            for gate in case["circuit"]["gates"]:
+                _apply_gate(sim, gate, op["wires"])
         else:
-            raise ValueError("instrument operations must be gates or measurements")
+            raise ValueError("instrument operations must be gates, measurements or selects")
     return outcomes
 
 
-def _bit_string(outcomes, indices):
-    return "".join(str(outcomes[i]) for i in indices)
-
-
 def _branches(start, target):
+    """Yield a simulation, its references and a branch label for runs covering every branch.
+
+    One outcome-complete run covers them all when the selects allow it, and
+    its label is empty; otherwise each branch runs on its own.
+    """
+    if _symbolic(target):
+        sim, refs = start(OutcomeCompleteSimulation)
+        _run_symbolic(sim, target["operations"], target["width"])
+        yield sim, refs, ""
+        return
     pending = [()]
     while pending:
         samples = pending.pop()
         if len(samples) > 12:
             raise ValueError("instrument exceeds the supported number of independent measurement bits")
-        sim, refs = start()
+        sim, refs = start(OutcomeSpecificSimulation)
         try:
             outcomes = _run(sim, target["operations"], target["width"], samples)
         except _RandomMeasurement:
             pending.extend(((*samples, True), (*samples, False)))
-        except _ImpossibleBranch:
-            continue
         else:
-            yield sim, refs, outcomes
+            yield sim, refs, f" on measurement outcome {''.join(map(str, outcomes))}" if outcomes else ""
 
 
-def _allocation(rule, code):
+# The product of two Pauli letters: (power of i, letter).
+_TIMES = {
+    **{(a, "I"): (0, a) for a in "IXYZ"},
+    **{("I", a): (0, a) for a in "XYZ"},
+    **{(a, a): (0, "I") for a in "XYZ"},
+    ("X", "Y"): (1, "Z"),
+    ("Y", "X"): (3, "Z"),
+    ("Y", "Z"): (1, "X"),
+    ("Z", "Y"): (3, "X"),
+    ("Z", "X"): (1, "Y"),
+    ("X", "Z"): (3, "Y"),
+}
+
+
+def _product(left, right):
+    """Multiply two signed Pauli words on the same wires: return (power of i, letters)."""
+    power = (0 if left[0] == "+" else 2) + (0 if right[0] == "+" else 2)
+    letters = []
+    for a, b in zip(left[1:], right[1:], strict=True):
+        extra, letter = _TIMES[a, b]
+        power += extra
+        letters.append(letter)
+    return power % 4, "".join(letters)
+
+
+def _encoded(word, code):
+    """Encode a signed logical Pauli word, one bundle of the code per logical qubit."""
+    n = code["physical_qubits"]
+    # Y = i X Z, so Y_L = i X_L Z_L; X_L and Z_L anticommute, so this is Hermitian.
+    power, letters = _product(code["logical_x"], code["logical_z"])
+    if (power + 1) % 2:
+        raise ValueError("logical X and logical Z must anticommute")
+    images = {
+        "I": "+" + "I" * n,
+        "X": code["logical_x"],
+        "Y": ("+" if (power + 1) % 4 == 0 else "-") + letters,
+        "Z": code["logical_z"],
+    }
+    negative = word[0] == "-"
+    bundles = []
+    for letter in word[1:]:
+        image = images[letter]
+        negative ^= image[0] == "-"
+        bundles.append(image[1:])
+    return ("-" if negative else "+") + "".join(bundles)
+
+
+def _prepared_stabilizers(source):
+    """The signed stabilizers of the state a gate-only source prepares from ``|0...0>``, in output order."""
+    width, outputs = source["width"], source["outputs"]
+    if sorted(outputs) != list(range(width)):
+        raise ValueError("a preparation's source must return each of its wires")
+    clifford = CliffordUnitary.identity(width)
+    for gate in source["operations"]:
+        if "matrix" not in gate:
+            raise ValueError("a preparation's source may contain only gates")
+        matrix = tuple(tuple(complex(*entry) for entry in row) for row in gate["matrix"])
+        clifford.left_mul_clifford(_clifford_of(matrix), gate["wires"])
+    words = []
+    for wire in range(width):
+        image = clifford.image_z(wire)
+        letters = image.characters
+        words.append(("+" if image.phase.real > 0 else "-") + "".join(letters[wire] for wire in outputs))
+    return words
+
+
+def _preparation(rule, code):
+    """Check that every reachable branch of the target prepares the source's state in the code.
+
+    The source prepares a stabilizer state from ``|0...0>``: the images of
+    each ``Z`` under its Clifford gates.  Encoded in the code, with each
+    bundle's stabilizers, those words fix the encoded state up to a phase.
+    """
     target = rule["target"]
-    sim = OutcomeSpecificSimulation.with_zero_samples(target["width"])
-    _run(sim, target["operations"], target["width"], ())
-    for word in (*code["stabilizers"], code["logical_z"]):
-        if not sim.is_stabilizer(_pauli(word, target["outputs"])):
-            return dict(status="REFUTED", detail=f"prepared state fails signed stabilizer {word}")
-    return dict(status="VERIFIED", detail="prepared encoded logical zero")
+    logical = _prepared_stabilizers(rule["source"])
+    n = code["physical_qubits"]
+    if len(target["outputs"]) != n * len(logical):
+        raise ValueError("the target must return one bundle per prepared qubit")
+    words = [(_encoded(word, code), target["outputs"]) for word in logical]
+    for bundle in range(len(logical)):
+        wires = target["outputs"][bundle * n : (bundle + 1) * n]
+        words.extend((word, wires) for word in code["stabilizers"])
+
+    def start(kind):
+        return _simulation(kind, target["width"]), ()
+
+    for sim, _, branch in _branches(start, target):
+        for word, wires in words:
+            if not sim.is_stabilizer(_pauli(word, wires)):
+                return dict(status="REFUTED", detail=f"prepared state fails signed stabilizer {word}{branch}")
+    return dict(status="VERIFIED", detail="prepared the source's state in the code")
 
 
 def _measurement(rule, code, encoder):
+    """Check that the parity its decoder's premise states is the logical Z outcome.
+
+    The target applies gates and then measures every wire in Z; a gate never
+    acts on a wire already measured, so every measurement can follow every
+    gate.  The decoder's premise names a Z-type word over its bits.  After the
+    gates, on the encoded Bell state, that word times Z on the reference must
+    be a stabilizer: then its parity is the logical outcome on every branch.
+    Each stabilizer the premise states must be a stabilizer too, so the words
+    it describes are the ones the code produces.  Nothing is enumerated.
+    """
     target, decoder = rule["target"], rule["decoder"]
-    start = lambda: _bell_input(target["width"], code, encoder, 1)
-    decoded = {}
-    for sim, (ref,), outcomes in _branches(start, target):
-        bits = _bit_string(outcomes, decoder["outcomes"])
-        if sim.is_stabilizer(SparsePauli(f"Z_{ref}")):
-            decoded[bits] = 0
-        elif sim.is_stabilizer(SparsePauli(f"-Z_{ref}")):
-            decoded[bits] = 1
+    premise = decoder.get("premise")
+    if premise is None:
+        raise ValueError("the measurement states no premise for its decoder")
+    width = target["width"]
+    sim, (ref,) = _bell_input(width, code, encoder, 1)
+    measured = []
+    for op in target["operations"]:
+        if "matrix" in op:
+            if any(wire in measured for wire in op["wires"]):
+                raise ValueError("a gate acts on a measured wire")
+            _apply_gate(sim, op, range(width))
+        elif "wire" in op:
+            if op["wire"] in measured:
+                raise ValueError(f"wire {op['wire']} is measured twice")
+            measured.append(op["wire"])
         else:
-            return dict(status="REFUTED", detail=f"raw outcome {bits} cannot distinguish logical Z")
-    return dict(
-        status="VERIFIED",
-        detail="each reachable physical measurement identifies one logical Z outcome",
-        obligations=[dict(kind="decoder", symbol=decoder["symbol"], outcomes=decoded)],
-    )
+            raise ValueError("a measurement's target has only gates and measurements")
+    if sorted(measured) != list(range(width)):
+        raise ValueError("a measurement's target must measure every wire")
+    wires = [measured[index] for index in decoder["outcomes"]]
+    if not sim.is_stabilizer(_pauli(premise["logical_z"], wires, f"Z_{ref}")):
+        return dict(
+            status="REFUTED",
+            detail=f"after the target's gates, logical Z is not {premise['logical_z']} on the decoder's bits",
+        )
+    for word in premise["stabilizers"]:
+        if not sim.is_stabilizer(_pauli(word, wires)):
+            return dict(status="REFUTED", detail=f"{word} on the decoder's bits is not a stabilizer of the code")
+    return dict(status="VERIFIED", detail="the parity its decoder's premise states is the logical Z outcome")
 
 
 def _fixup(rule, code, encoder):
-    """Check that a fixup, with one case inlined by qstack, implements its source on every branch.
+    """Check that a fixup implements its source on every reachable branch.
 
-    qstack replaces the select with the case it checks, so the circuit has
-    only gates and measurements.  Every reachable noiseless branch must leave
-    the encoded Bell generators of the source operation in place.
+    Every reachable noiseless branch must leave the encoded Bell generators
+    of the source operation in place.
     """
     source, target = rule["source"], rule["target"]
 
-    def start():
-        sim, refs = _bell_input(target["width"], code, encoder, source["width"])
+    def start(kind):
+        sim, refs = _bell_input(target["width"], code, encoder, source["width"], kind)
         for gate in source["gates"]:
             _apply_gate(sim, gate, refs, conjugate=True)
         return sim, refs
 
-    for sim, refs, outcomes in _branches(start, target):
+    for sim, refs, branch in _branches(start, target):
         mismatch = _bell_mismatch(sim, code, target["outputs"], refs)
         if mismatch:
-            branch = f" on measurement outcome {''.join(map(str, outcomes))}" if outcomes else ""
             return dict(status="REFUTED", detail=f"{mismatch}{branch}")
-    return dict(
-        status="VERIFIED",
-        detail="all reachable noiseless branches implement the logical operation",
-        covered_kernels=rule["helpers"],
-    )
+    return dict(status="VERIFIED", detail="all reachable noiseless branches implement the logical operation")
+
+
+def _encoder(rule):
+    """Check that a circuit applies a code's encoder ``E`` to every state of its inputs.
+
+    Each input starts in a Bell pair with its own reference qubit, and every
+    other wire starts in ``|0>``.  If the circuit applies ``E`` to each input,
+    it leaves the encoded Bell state, whose signed generators are the code's
+    stabilizers on each bundle and its logical X and Z times X and Z on the
+    bundle's reference.  Those generators fix the state up to a global phase,
+    so preserving them shows that the circuit applies ``E`` to every state.
+    """
+    source, target = rule["source"], rule["target"]
+    code, inputs = source["encoding"], source["inputs"]
+    _encoding_clifford(code)
+    width = target["width"]
+    if type(inputs) is not int or inputs < 1 or width != code["physical_qubits"] * inputs:
+        raise ValueError("an encoder must return each of its wires, one bundle per input")
+    sim, refs = _bell_input(width, _IDENTITY, _encoding_clifford(_IDENTITY), inputs)
+    for op in target["operations"]:
+        if "matrix" not in op:
+            raise ValueError("an encoder may contain only gates")
+        _apply_gate(sim, op, range(width))
+    mismatch = _bell_mismatch(sim, code, target["outputs"], refs)
+    if mismatch:
+        return dict(status="REFUTED", detail=f"the target does not encode every state: {mismatch}")
+    return dict(status="VERIFIED", detail="each input's Bell pair becomes the signed encoded Bell state")
 
 
 def verify_rule(rule):
-    """Entry point for gate, allocation, measurement, and fixup rules."""
+    """Entry point for gate, preparation, measurement, encoder, and fixup rules."""
     try:
         backend_version = version("qstack-pauliverse-verifier")
     except PackageNotFoundError:
@@ -297,16 +505,18 @@ def verify_rule(rule):
         kind = rule.get("kind", "gate")
         if kind == "gate":
             return {**verdict, **_gate_rule(rule, code, encoder)}
-        if kind == "allocation":
-            return {**verdict, **_allocation(rule, code)}
+        if kind == "preparation":
+            return {**verdict, **_preparation(rule, code)}
         if kind == "measurement":
             return {**verdict, **_measurement(rule, code, encoder)}
         if kind == "fixup":
             return {**verdict, **_fixup(rule, code, encoder)}
+        if kind == "encoder":
+            return {**verdict, **_encoder(rule)}
         raise ValueError(f"unsupported rule kind {kind}")
     except (KeyError, TypeError, IndexError, ValueError) as error:
         return dict(verdict, status="UNSUPPORTED", detail=str(error))
 
 
 verify_rule.supported_encodings = ("identity", "stabilizer")
-verify_rule.supported_rule_kinds = ("gate", "allocation", "measurement", "fixup")
+verify_rule.supported_rule_kinds = ("gate", "preparation", "measurement", "encoder", "fixup")

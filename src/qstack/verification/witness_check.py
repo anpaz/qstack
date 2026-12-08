@@ -101,6 +101,8 @@ def _pattern_at(
     edges: dict[str, Edge],
     projection: str,
     sources: dict[str, set[str]],
+    *,
+    canonical: bool = True,
 ) -> Pattern:
     indices = getattr(claim, projection + "_ops")
     inputs = _values(claim, edges, side, projection, output=False)
@@ -116,16 +118,18 @@ def _pattern_at(
     _require(not (actual_inputs & declared_outputs), f"{claim.id}: consumed {projection} input was forwarded")
     _require(not (actual_outputs & declared_inputs), f"{claim.id}: internal {projection} output is also an input")
     try:
-        return extract_pattern(tuple(side.ops[index] for index in indices), inputs, outputs, sources)
+        return extract_pattern(
+            tuple(side.ops[index] for index in indices), inputs, outputs, sources, canonical=canonical
+        )
     except (TypeError, ValueError) as exc:
         raise WitnessError(f"{claim.id}: {projection} pattern: {exc}") from exc
 
 
-def _fixup_selectors(rules) -> set[str]:
-    """The selectors named by the selects in fixup rules' target patterns."""
+def _introduced_selectors(rules) -> set[str]:
+    """The selectors named by the selects in preparation and fixup rules' target patterns."""
     selectors = set()
     for rule in rules:
-        if rule.kind != "fixup":
+        if rule.kind not in ("preparation", "fixup"):
             continue
         for op in rule.target.operations:
             callee = dict(op.properties).get("callee") if op.name == "qstack.select" else None
@@ -271,9 +275,9 @@ def check_witness_structure(
             f"callback declaration @{name} changed",
         )
     rules = _unique(witness.rules, "rule")
-    # Without an encoding, only a fixup can introduce a callback: the selector of its select.
+    # Without an encoding, only a preparation or a fixup can introduce a callback: the selector of a select.
     _require(
-        not added or encoded or added <= _fixup_selectors(rules.values()),
+        not added or encoded or added <= _introduced_selectors(rules.values()),
         "callback declarations changed without a claim",
     )
     claims = _unique(witness.claims, "claim")
@@ -340,9 +344,10 @@ def check_witness_structure(
                         index not in coverage[projection], f"@{name}: {projection} operation {index} covered twice"
                     )
                     coverage[projection][index] = claim
+                expected = getattr(rules[claim.rule], projection)
                 actual = _pattern_at(claim, side, local_edges, projection, host_uses)
                 _require(
-                    actual == getattr(rules[claim.rule], projection),
+                    actual == expected,
                     f"{claim.id}: {projection} site does not instantiate rule {claim.rule}",
                 )
         for projection, side in (("source", old_side), ("target", new_side)):

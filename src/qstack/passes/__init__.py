@@ -18,6 +18,7 @@ from qstack.passes.cliffords2atoms import (
     lower_cliffords_to_atoms,
 )
 from qstack.passes.cliffords2h2 import CliffordsToH2Lowering, lower_cliffords_to_h2
+from qstack.passes.encodings import EncodingLowering, lower_encodings
 from qstack.passes.factories import FactoryLowering, lower_factories
 from qstack.passes.inline import InlineCalls
 from qstack.passes.inject_syndrome_extraction import InjectSyndromeExtraction, inject_syndrome_extraction
@@ -33,6 +34,7 @@ from qstack.passes.steane import (
     SteaneLowering,
     lower_steane,
 )
+from qstack.passes.surface_code import SurfaceCodeLowering, lower_surface_code
 from qstack.passes.t_injection import (
     TInjectionLowering,
     lower_t_injection,
@@ -47,6 +49,7 @@ __all__ = [
     "CliffordsToAtomsLowering",
     "CliffordsToH2Lowering",
     "Encoding",
+    "EncodingLowering",
     "FactoryLowering",
     "InlineCalls",
     "InjectSyndromeExtraction",
@@ -60,15 +63,18 @@ __all__ = [
     "Rep3PhaseLowering",
     "Replacement",
     "SteaneLowering",
+    "SurfaceCodeLowering",
     "TInjectionLowering",
     "ToyToCliffordTLowering",
     "inject_syndrome_extraction",
     "lower_cliffords_to_atoms",
     "lower_cliffords_to_h2",
+    "lower_encodings",
     "lower_factories",
     "lower_rep3_bit",
     "lower_rep3_phase",
     "lower_steane",
+    "lower_surface_code",
     "lower_t_injection",
     "lower_toy_to_clifford_t",
     "optimize_cliffords",

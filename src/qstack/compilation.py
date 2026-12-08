@@ -11,7 +11,7 @@ import json
 import os
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from io import StringIO
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -72,8 +72,7 @@ class CompilationArtifact:
         if _digest(self.target) != self.target_sha256:
             raise ArtifactError("target IR does not match its recorded SHA-256")
         if self.witness is not None and (
-            self.witness.source_sha256 != self.source_sha256
-            or self.witness.target_sha256 != self.target_sha256
+            self.witness.source_sha256 != self.source_sha256 or self.witness.target_sha256 != self.target_sha256
         ):
             raise ArtifactError("witness is bound to different source or target IR")
 
@@ -125,11 +124,17 @@ def load_artifact(path: str | Path) -> CompilationArtifact:
 
 @dataclass(frozen=True)
 class CompilationResult:
-    """Current module and the witness for only its immediately preceding step."""
+    """Current module and the witness for only its immediately preceding step.
+
+    ``source`` is the result the step started from, so that every earlier
+    step can be checked.  It is ``None`` for a program that enters the
+    pipeline and for a step loaded from disk.
+    """
 
     module: ModuleOp
     witness: Witness | None = None
     artifact_path: Path | None = None
+    source: CompilationResult | None = field(default=None, compare=False, repr=False)
 
     def __getattr__(self, name: str):
         """Keep existing IR inspection code working during the result-API migration."""
@@ -164,13 +169,9 @@ class CompilationResult:
         target_ir = module_text(target_module)
         source_hash = _digest(source_ir)
         target_hash = _digest(target_ir)
-        if witness is not None and (
-            witness.source_sha256 != source_hash or witness.target_sha256 != target_hash
-        ):
+        if witness is not None and (witness.source_sha256 != source_hash or witness.target_sha256 != target_hash):
             raise ArtifactError("witness hashes do not match the compiled modules")
-        artifact = CompilationArtifact(
-            source_ir, target_ir, source_hash, target_hash, witness
-        )
+        artifact = CompilationArtifact(source_ir, target_ir, source_hash, target_hash, witness)
         if artifact_path is None:
             descriptor, filename = tempfile.mkstemp(prefix="qstack-step-", suffix=".json")
             path = Path(filename)
@@ -179,9 +180,7 @@ class CompilationResult:
         else:
             path = Path(artifact_path).resolve()
             path.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, filename = tempfile.mkstemp(
-                prefix=path.name + ".", suffix=".tmp", dir=path.parent
-            )
+            descriptor, filename = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
             temporary = Path(filename)
             try:
                 with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
@@ -192,7 +191,7 @@ class CompilationResult:
         loaded = load_artifact(path)
         if loaded.target != target_ir or loaded.source != source_ir:
             raise ArtifactError("compilation artifact did not round-trip")
-        return cls(target_module, witness, path)
+        return cls(target_module, witness, path, source)
 
     @classmethod
     def load(cls, path: str | Path) -> CompilationResult:
@@ -220,4 +219,4 @@ class CompilationResult:
                 temporary.replace(destination)
             finally:
                 temporary.unlink(missing_ok=True)
-        return CompilationResult(self.module, self.witness, destination)
+        return replace(self, artifact_path=destination)

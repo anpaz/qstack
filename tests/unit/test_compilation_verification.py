@@ -37,12 +37,12 @@ from qstack.verification import (
     Witness,
     generate_docket,
     installed_rule_backends,
-    verify,
     witness_from_replacements,
 )
 from qstack.verification.plugins import CallbackObligation, ExternalRuleBackend
 from qstack.verification.witness_check import _KernelSide, _callback_sources, _pattern_at
 import qstack.verification.plugins as rule_backends
+from qstack.verification.verifier import _check_step
 
 
 def _quivalence_backend():
@@ -158,7 +158,7 @@ def test_compilation_result_has_only_latest_step(tmp_path):
     assert source.witness is None
     target, _ = _program([])
     first = CompilationResult.from_step(source, target, artifact_path=tmp_path / "first.json")
-    assert verify(first).status == "UNSUPPORTED"
+    assert _check_step(first).status == "UNSUPPORTED"
     second = CompilationResult.from_step(first, source.module.clone(), artifact_path=tmp_path / "second.json")
     data = json.loads(second.artifact_path.read_text())
     assert data["version"] == 3
@@ -171,12 +171,15 @@ def test_quivalence_verifies_cancellation_and_saved_artifact(tmp_path):
     source, old = _program([HOp, HOp])
     target, new = _program([])
     result = _result(source, target, _witness(source, target, old, new), tmp_path)
-    report = verify(result, backends=(_quivalence_backend(),))
+    report = _check_step(result, backends=(_quivalence_backend(),))
     assert report.status == "VERIFIED"
     rewrite = next(rule for rule in report.rules if rule.rule == "rewrite")
     assert (rewrite.backend, rewrite.sites) == ("quivalence", ("site",))
     assert [attempt.backend for attempt in rewrite.attempts] == ["quivalence"]
-    assert verify(CompilationResult.load(result.artifact_path), backends=(_quivalence_backend(),)).status == "VERIFIED"
+    assert (
+        _check_step(CompilationResult.load(result.artifact_path), backends=(_quivalence_backend(),)).status
+        == "VERIFIED"
+    )
     report.save(tmp_path / "report.json")
     assert VerificationReport.load(tmp_path / "report.json") == report
     assert [(item.kernel, item.status) for item in report.kernels] == [("main", "VERIFIED")]
@@ -193,7 +196,7 @@ def test_thesis_example_has_four_rules_and_seven_claims():
     assert {claim.rule for claim in witness.claims} == {rule.id for rule in witness.rules}
     gate_rule = next(rule for rule in witness.rules if rule.kind == "gate")
     assert sum(claim.rule == gate_rule.id for claim in witness.claims) == 2
-    assert verify(result, backends=(_quivalence_backend(),)).status == "VERIFIED"
+    assert _check_step(result, backends=(_quivalence_backend(),)).status == "VERIFIED"
 
 
 def test_repeated_sites_check_each_rule_once():
@@ -207,7 +210,7 @@ def test_repeated_sites_check_each_rule_once():
             calls.append(rule.id)
             return backend.check(rule)
 
-    report = verify(result, backends=(CountingBackend(),))
+    report = _check_step(result, backends=(CountingBackend(),))
     assert report.status == "VERIFIED"
     assert len(result.witness.rules) == 4
     assert len(calls) == 1
@@ -225,16 +228,17 @@ def test_rule_cache_rechecks_only_the_backend_whose_version_changed(tmp_path, mo
         def check(rule):
             calls.append(name)
             return RuleResult(rule.id, name, status, name)
+
         return SimpleNamespace(name=name, version="1", check=check)
 
     first, second = backend("first", "UNSUPPORTED"), backend("second", "REFUTED")
-    assert verify(step, backends=(first, second)).status == "REFUTED"
+    assert _check_step(step, backends=(first, second)).status == "REFUTED"
     assert calls == ["first", "second"]
     calls.clear()
-    assert verify(step, backends=(first, second)).status == "REFUTED"
+    assert _check_step(step, backends=(first, second)).status == "REFUTED"
     assert calls == []
     second.version = "2"
-    assert verify(step, backends=(first, second)).status == "REFUTED"
+    assert _check_step(step, backends=(first, second)).status == "REFUTED"
     assert calls == ["second"]
 
 
@@ -255,7 +259,7 @@ def test_report_distinguishes_available_backends_from_invocations(tmp_path, monk
     monkeypatch.setattr("qstack.verification.verifier.installed_rule_backends", lambda: (installed_only,))
     incompatible = backend("incompatible", "REFUTED")
     incompatible.supported_encodings = ("stabilizer",)
-    report = verify(
+    report = _check_step(
         result,
         backends=(
             incompatible,
@@ -291,13 +295,16 @@ def test_frontend_peephole_witness_round_trips_and_verifies(tmp_path):
     )
     result = CliffordPeepholeOptimization().run(source).save(tmp_path / "peephole.json")
     assert len(result.witness.rules) == 5
-    assert verify(CompilationResult.load(result.artifact_path), backends=(_quivalence_backend(),)).status == "VERIFIED"
+    assert (
+        _check_step(CompilationResult.load(result.artifact_path), backends=(_quivalence_backend(),)).status
+        == "VERIFIED"
+    )
 
 
 def test_identity_rules_need_no_backend():
     source, _ = _program([XOp])
     result = CliffordPeepholeOptimization().run(CompilationResult.from_module(source))
-    report = verify(result, backends=())
+    report = _check_step(result, backends=())
     assert report.status == "VERIFIED"
     assert all(rule.backend == "structural" for rule in report.rules)
 
@@ -319,7 +326,7 @@ def test_introduced_kernel_prevents_full_verification():
 
     source, _ = _program([XOp])
     result = IntroduceHelper().run(source)
-    report = verify(result, backends=())
+    report = _check_step(result, backends=())
 
     assert result.witness.introduced_kernels == ("helper",)
     assert report.rules and all(rule.status == "VERIFIED" for rule in report.rules)
@@ -333,13 +340,13 @@ def test_introduced_kernel_prevents_full_verification():
 def test_gate_rules_without_backend_are_unsupported():
     source, _ = _program([HOp, HOp])
     result = CliffordPeepholeOptimization().run(CompilationResult.from_module(source))
-    assert verify(result, backends=()).status == "UNSUPPORTED"
+    assert _check_step(result, backends=()).status == "UNSUPPORTED"
 
 
 def test_quivalence_accepts_global_phase(tmp_path):
     source, old = _program([XOp])
     target, new = _program([lambda wire: U1Op(wire, math.pi, 0)])
-    report = verify(
+    report = _check_step(
         _result(source, target, _witness(source, target, old, new), tmp_path), backends=(_quivalence_backend(),)
     )
     assert report.status == "VERIFIED"
@@ -348,7 +355,7 @@ def test_quivalence_accepts_global_phase(tmp_path):
 def test_h2_lowering_verifies_up_to_global_phase():
     source, _ = _program([XOp])
     assert (
-        verify(
+        _check_step(
             CliffordsToH2Lowering().run(CompilationResult.from_module(source)), backends=(_quivalence_backend(),)
         ).status
         == "VERIFIED"
@@ -363,7 +370,7 @@ def test_identity_rule_cannot_hide_changed_gate(tmp_path):
         witness,
         rules=tuple(replace(rule, kind="identity") if rule.id == "rewrite" else rule for rule in witness.rules),
     )
-    report = verify(_result(source, target, witness, tmp_path), backends=())
+    report = _check_step(_result(source, target, witness, tmp_path), backends=())
     assert report.status == "REFUTED"
     assert "identity rule" in next(rule.detail for rule in report.rules if rule.rule == "rewrite")
 
@@ -401,7 +408,7 @@ def test_false_or_unsupported_witnesses(tmp_path, mutation):
             witness,
             rules=tuple(replace(rule, kind="future") if rule.id == "rewrite" else rule for rule in witness.rules),
         )
-    assert verify(_result(source, target, witness, tmp_path), backends=()).status == (
+    assert _check_step(_result(source, target, witness, tmp_path), backends=()).status == (
         "UNSUPPORTED" if mutation == "unknown_kind" else "REFUTED"
     )
 
@@ -413,7 +420,7 @@ def test_tampered_artifact_is_rejected_before_rule_checks(tmp_path):
     payload = json.loads(result.artifact_path.read_text())
     payload["source"] += "\n"
     result.artifact_path.write_text(json.dumps(payload))
-    assert "SHA-256" in verify(result).detail
+    assert "SHA-256" in _check_step(result).detail
 
 
 def test_mutated_returned_module_does_not_match_its_artifact(tmp_path):
@@ -421,7 +428,7 @@ def test_mutated_returned_module_does_not_match_its_artifact(tmp_path):
     target, new = _program([])
     result = _result(source, target, _witness(source, target, old, new), tmp_path)
     result.module.attributes["tampered"] = StringAttr("yes")
-    assert "result module differs" in verify(result).detail
+    assert "result module differs" in _check_step(result).detail
 
 
 @pytest.mark.parametrize("separate_sources", [False, True])
@@ -461,7 +468,7 @@ def test_callback_host_wire_order_is_checked(tmp_path, separate_sources):
         edges,
         {name: "identity" for name in ("alloc", "measure", "decode0", "decode1", "return")},
     )
-    report = verify(_result(source, target, witness, tmp_path), backends=())
+    report = _check_step(_result(source, target, witness, tmp_path), backends=())
     assert report.status == ("VERIFIED" if separate_sources else "REFUTED")
     if not separate_sources:
         assert "host-wire order" in report.detail
@@ -499,7 +506,7 @@ def test_locally_convex_claims_can_still_form_a_global_cycle(tmp_path):
         edges,
         {"alloc": "identity", "A": "gate", "B": "gate", "measure": "identity", "return": "identity"},
     )
-    report = verify(_result(source, target, witness, tmp_path), backends=())
+    report = _check_step(_result(source, target, witness, tmp_path), backends=())
     assert report.status == "REFUTED"
     assert "claim graph is cyclic" in report.detail
     assert [(item.kernel, item.status) for item in report.kernels] == [("main", "REFUTED")]
@@ -535,7 +542,7 @@ def test_a_claim_whose_region_leaves_and_reenters_is_a_cycle(tmp_path):
         edges,
         {"alloc": "identity", "A": "gate", "B": "gate", "measure": "identity", "return": "identity"},
     )
-    report = verify(_result(source, target, witness, tmp_path), backends=())
+    report = _check_step(_result(source, target, witness, tmp_path), backends=())
     assert report.status == "REFUTED"
     assert "claim graph is cyclic" in report.detail
     assert [(item.kernel, item.status) for item in report.kernels] == [("main", "REFUTED")]
@@ -607,7 +614,9 @@ def test_gate_rule_checks_output_permutations(tmp_path):
         edges,
         {"alloc": "identity", "swap": "gate", "measure": "identity", "return": "identity"},
     )
-    assert verify(_result(source, target, witness, tmp_path), backends=(_quivalence_backend(),)).status == "VERIFIED"
+    assert (
+        _check_step(_result(source, target, witness, tmp_path), backends=(_quivalence_backend(),)).status == "VERIFIED"
+    )
 
 
 def test_rules_cannot_change_gate_matrices_in_the_witness(tmp_path):
@@ -623,7 +632,7 @@ def test_rules_cannot_change_gate_matrices_in_the_witness(tmp_path):
         return replace(rule, target=replace(rule.target, operations=(replace(op, gate=gate),)))
 
     witness = replace(witness, rules=tuple(corrupt(rule) for rule in witness.rules))
-    report = verify(_result(source, target, witness, tmp_path), backends=())
+    report = _check_step(_result(source, target, witness, tmp_path), backends=())
     assert report.status == "REFUTED"
     assert "site does not instantiate" in report.detail
 
@@ -635,7 +644,7 @@ def test_previous_artifact_schema_is_explicitly_rejected(tmp_path):
     payload = json.loads(result.artifact_path.read_text())
     payload["version"] = 2
     result.artifact_path.write_text(json.dumps(payload))
-    report = verify(result)
+    report = _check_step(result)
     assert report.status == "REFUTED"
     assert "artifact version 2" in report.detail
 
@@ -649,7 +658,7 @@ def test_witness_report_overlays_only_matching_check_results(tmp_path, monkeypat
     output = tmp_path / "docket.html"
     monkeypatch.setattr("qstack.verification.verifier.installed_rule_backends", lambda: ())
     automatic = generate_docket(result)
-    assert automatic == verify(result, backends=())
+    assert automatic == _check_step(result, backends=())
     assert "<strong>Step verdict</strong>" in output.read_text()
     assert ">✓ alloc</text>" in output.read_text()
     assert generate_docket(result.artifact_path, report=None) == automatic
@@ -682,7 +691,7 @@ def test_witness_report_overlays_only_matching_check_results(tmp_path, monkeypat
 
     installed = tuple(SimpleNamespace(name=name) for name in ("quivalence", "pauliverse", "qcec"))
     monkeypatch.setattr("qstack.verification.verifier.installed_rule_backends", lambda: installed)
-    report = verify(result, backends=())
+    report = _check_step(result, backends=())
     report_path = tmp_path / "report.json"
     report.save(report_path)
     monkeypatch.setattr("qstack.verification.verifier.installed_rule_backends", unexpected_verification)
@@ -729,7 +738,7 @@ def test_docket_indexes_classical_obligations_from_a_saved_report(tmp_path):
     source, old = _program([HOp, HOp])
     target, new = _program([])
     result = _result(source, target, _witness(source, target, old, new), tmp_path)
-    report = verify(result, backends=())
+    report = _check_step(result, backends=())
     rewrite = next(rule for rule in report.rules if rule.rule == "rewrite")
     obligations = (
         CallbackObligation("decoder", "decode<&>", "source", "decode", {"00": 0}),
@@ -755,7 +764,7 @@ def test_witness_report_matches_a_copied_step_to_a_report_without_fingerprint(tm
     target, new = _program([])
     original = _result(source, target, _witness(source, target, old, new), tmp_path)
     copy = original.save(tmp_path / "copy.json")
-    report = verify(original, backends=()).to_dict()
+    report = _check_step(original, backends=()).to_dict()
     del report["artifact_sha256"]
     del report["kernels"]
     del report["available_backends"]
@@ -779,5 +788,5 @@ def test_witness_report_matches_a_copied_step_to_a_report_without_fingerprint(tm
         generate_docket(copy.artifact_path, output, report=report_path)
 
     original.artifact_path.unlink()
-    with pytest.raises(ValueError, match=r"Run verify\(\) on the saved compilation step"):
+    with pytest.raises(ValueError, match=r"Run verify\(\) on the compilation and save its report"):
         generate_docket(copy.artifact_path, output, report=report_path)

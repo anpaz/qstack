@@ -65,5 +65,12 @@ def test_qasm_magic_returns_module(ip) -> None:
     assert result is ip.user_ns["module"]
 
 
+def test_a_module_displays_as_its_ir(ip) -> None:
+    module = ip.run_cell_magic("qasm", "", PREPARE_ONE)
+    shown, _ = ip.display_formatter.format(module)
+    assert shown["text/plain"] == str(module)
+    assert shown["text/plain"].startswith("builtin.module {")
+
+
 def test_extension_exposes_dataflow_helper(ip) -> None:
     assert ip.user_ns["dataflow"] is dataflow

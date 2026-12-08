@@ -17,9 +17,8 @@ class InjectSyndromeExtraction(LoweringPass):
 
     The pass preserves representation.  Each extraction is an insertion: a
     replacement with no source operations on one live qubit.  A code lowering
-    later implements every extraction as measurement followed by correction, so
-    no separate recovery is scheduled before measurement; the code's decoder
-    corrects the measured bits.
+    later implements every extraction by measuring each check and fixing the
+    ones that give 1, so no separate recovery is scheduled before measurement.
     """
 
     pass_id = "qstack.inject-syndrome-extraction"

@@ -16,7 +16,7 @@ from qstack.dialect.qec import FactoryOp
 from qstack.encoding import Encoding
 from qstack.verification.instruments import UnsupportedInstrument, project_instrument
 from qstack.verification.model import CircuitRule, InstrumentRule, Pattern, Rule, ValueRef
-from qstack.verification.patterns import QUBIT, extract_pattern, has_qubits, pattern_circuit
+from qstack.verification.patterns import QUBIT, definition_pattern, extract_pattern, has_qubits, pattern_circuit
 from qstack.verification.plugins import RuleResult
 from qstack.verification.witness_check import _callback_sources
 
@@ -29,7 +29,7 @@ def rule_id(
     *,
     projected: CircuitRule | InstrumentRule | None = None,
 ) -> str:
-    """Identify the witness definition and any expanded fixup it asks a backend to check."""
+    """Identify the witness definition and any projected instrument it asks a backend to check."""
     definition = {
         "kind": rule.kind,
         "callee": rule.callee,
@@ -37,10 +37,16 @@ def rule_id(
         "target": asdict(rule.target),
     }
     if rule.case_tags:
-        definition["case_tags"] = [asdict(tag) for tag in sorted(rule.case_tags, key=lambda tag: tag.label)]
+        tags = sorted(rule.case_tags, key=lambda tag: (tag.select, tag.label, tag.outcomes))
+        definition["case_tags"] = [asdict(tag) for tag in tags]
+    if rule.decoder_premise is not None:
+        definition["decoder_premise"] = asdict(rule.decoder_premise)
     if not encoding.is_identity:
         definition["encoding"] = asdict(encoding)
-    if rule.kind == "fixup":
+    # The helpers and case kernels of a preparation or a fixup, and the definitions
+    # they unfold, come from the IR and the dialects, not the patterns. Include
+    # them in the semantic cache key.
+    if rule.kind in ("fixup", "preparation"):
         if projected is None:
             try:
                 projected = project_instrument(rule, source, target, encoding)
@@ -93,9 +99,11 @@ def _widen(pattern: Pattern, width: int) -> Pattern:
 
 
 def _is_preparation(pattern: Pattern) -> bool:
-    """Whether a pattern is one preparation: an operation with a state and no operands."""
+    """Whether a pattern is one derived preparation: an operation with a definition and no operands."""
     return (
-        len(pattern.operations) == 1 and pattern.operations[0].gate is not None and not pattern.operations[0].operands
+        len(pattern.operations) == 1
+        and not pattern.operations[0].operands
+        and definition_pattern(pattern.operations[0], ()) is not None
     )
 
 
@@ -122,11 +130,46 @@ def _encoded_preparation(rule: Rule, encoding: Encoding) -> RuleResult:
     widened = _widen(rule.source, encoding.physical_qubits)
     (op,) = widened.operations
     expected = replace(widened, operations=(replace(op, name=encoded.name, properties=properties, gate=new.gate),))
-    if new.gate is None or rule.target != expected:
+    if rule.target != expected:
         return RuleResult(
             rule.id, "structural", "REFUTED", "widening does not encode the preparation under the step's encoding"
         )
     return RuleResult(rule.id, "structural", "VERIFIED", "preparation encoded under the step's encoding")
+
+
+def _without_attributes(pattern: Pattern) -> Pattern:
+    return replace(pattern, operations=tuple(replace(op, attributes=()) for op in pattern.operations))
+
+
+def _unfold(rule: Rule, encoding: Encoding) -> RuleResult:
+    """Check that one operation became exactly its definition, as its dialect gives it.
+
+    The source is one operation on the pattern's inputs, in order, whose
+    results are the pattern's outputs.  The target must be the operation's
+    definition on those inputs.  Attributes are metadata and are not compared.
+    """
+
+    def verdict(status, detail):
+        return RuleResult(rule.id, "structural", status, detail)
+
+    if not encoding.is_identity or rule.callee is not None or len(rule.source.operations) != 1:
+        return verdict("REFUTED", "an unfold rule replaces one operation under the identity encoding")
+    (op,) = rule.source.operations
+    if (
+        op.hosts
+        or op.operands != tuple(ValueRef("arg", i) for i in range(len(rule.source.inputs)))
+        or rule.source.outputs != tuple(ValueRef("result", 0, slot) for slot in range(len(op.result_types)))
+    ):
+        return verdict("REFUTED", "an unfold rule's source must be one operation and its whole boundary")
+    try:
+        definition = definition_pattern(op, rule.source.inputs)
+    except ValueError as exc:
+        return verdict("REFUTED", f"{op.name} has no valid definition: {exc}")
+    if definition is None:
+        return verdict("REFUTED", f"{op.name} has no definition")
+    if _without_attributes(rule.target) != _without_attributes(definition):
+        return verdict("REFUTED", f"the target is not the definition of {op.name}")
+    return verdict("VERIFIED", f"the definition of {op.name}")
 
 
 def _circuit_rule(rule: Rule, encoding: Encoding) -> CircuitRule | RuleResult:
@@ -155,8 +198,10 @@ def check_structural_rule(
     def verdict(status, detail):
         return RuleResult(rule.id, "structural", status, detail)
 
-    if rule.case_tags and rule.kind != "fixup":
-        return verdict("REFUTED", "only a fixup rule tags the cases of a select")
+    if rule.case_tags and rule.kind not in ("preparation", "fixup"):
+        return verdict("REFUTED", "only a preparation or a fixup rule tags the cases of a select")
+    if rule.decoder_premise is not None and rule.kind != "measurement":
+        return verdict("REFUTED", "only a measurement rule states a premise for its decoder")
     if rule.kind == "identity":
         if rule.callee is not None or rule.source != rule.target or len(rule.source.operations) != 1:
             return verdict("REFUTED", "identity rule must pair the same single operation")
@@ -175,7 +220,9 @@ def check_structural_rule(
         return _circuit_rule(rule, encoding)
     if rule.kind == "unsupported":
         return verdict("UNSUPPORTED", "no rule verifier supports this rewrite shape")
-    if rule.kind in ("allocation", "measurement", "preparation", "fixup"):
+    if rule.kind == "unfold":
+        return _unfold(rule, encoding)
+    if rule.kind in ("preparation", "measurement", "encoder", "fixup"):
         try:
             return project_instrument(rule, source, target, encoding)
         except UnsupportedInstrument as exc:

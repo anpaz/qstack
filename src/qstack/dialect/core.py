@@ -19,7 +19,7 @@ from xdsl.dialects.builtin import (
     SymbolNameConstraint,
     SymbolRefAttr,
 )
-from xdsl.ir import Attribute, Dialect, ParametrizedAttribute, Region, SSAValue, TypeAttribute
+from xdsl.ir import Attribute, Dialect, Operation, ParametrizedAttribute, Region, SSAValue, TypeAttribute
 from xdsl.irdl import (
     AttrSizedOperandSegments,
     IRDLOperation,
@@ -54,16 +54,33 @@ class UnitaryGateOp(Protocol):
 
 
 @runtime_checkable
-class PreparationOp(Protocol):
-    """Protocol implemented by target-dialect operations that prepare fresh qubits.
+class DerivedOp(Protocol):
+    """Protocol implemented by operations whose meaning is a composition of other operations.
 
-    A preparation has no operands. Its results are fresh qubits in a fixed
-    state, the way ``qstack.alloc`` gives one in ``|0>``: a magic state is
-    one. Where a gate gives its unitary, a preparation gives its state.
+    An operation has exactly one meaning: a gate gives its unitary, a core
+    operation has a meaning built into the IR, and a derived operation gives
+    the operations it stands for.  A derived operation never has a unitary.
+    A preparation, such as a magic state, is a derived operation with no
+    operands whose definition starts from fresh qubits.
     """
 
-    def state(self) -> np.ndarray:
-        """Return the prepared state vector in standard result order."""
+    def definition(self, operands: Sequence[SSAValue]) -> tuple[list[Operation], list[SSAValue]]:
+        """Return detached operations that stand for this one, applied to ``operands``, and their outputs.
+
+        ``operands`` stand for this operation's operands, in order, and the
+        outputs stand for its results, in order.  Each call builds new
+        operations.
+        """
+
+
+def is_preparation(op: object) -> bool:
+    """Whether ``op`` prepares fresh qubits: a derived operation with no operands and only qubit results."""
+    return (
+        isinstance(op, DerivedOp)
+        and not op.operands
+        and bool(op.results)
+        and all(isinstance(result.type, QubitType) for result in op.results)
+    )
 
 
 @irdl_attr_definition

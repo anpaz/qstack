@@ -7,8 +7,8 @@ fragments rather than by copying every source operation directly.
 
 Measurement rotates each physical qubit from the X basis to the computational
 basis, measures all three, and returns their majority value as one source-level
-bit. Each logical syndrome extraction measures the two X checks and applies
-the Z correction the syndrome selects.
+bit. Each logical syndrome extraction measures each of the two X checks in
+turn and applies its Z destabilizer when it gives 1.
 """
 
 from __future__ import annotations

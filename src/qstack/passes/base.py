@@ -19,10 +19,10 @@ from qstack.dialect.core import (
     DecoderOp,
     KernelOp,
     MeasureOp,
-    PreparationOp,
     ReturnOp,
     SelectOp,
     SelectorOp,
+    is_preparation,
 )
 from qstack.dialect.qec import FactoryOp
 
@@ -398,7 +398,7 @@ class LoweringPass:
             return _with_kind(handler(source, mapped_operands, context), "gate")
         if isinstance(source, AllocOp):
             return _with_kind(
-                self.lower_alloc(source, mapped_operands, context), "allocation" if encoded else "identity"
+                self.lower_alloc(source, mapped_operands, context), "preparation" if encoded else "identity"
             )
         if isinstance(source, MeasureOp):
             lowered = self.lower_measure(source, mapped_operands, context)
@@ -411,7 +411,7 @@ class LoweringPass:
             ports = (*source.operands, *source.results)
             widens = encoded and any(isinstance(value.type, QubitType) for value in ports)
             return _with_kind(lower(source, mapped_operands, context), "widening" if widens else "identity")
-        if isinstance(source, PreparationOp) and encoded:
+        if is_preparation(source) and encoded:
             return _with_kind(self.lower_preparation(source, mapped_operands, context), "widening")
         if self.preserve_unhandled_operations:
             return self.preserve_operation(source, mapped_operands, context)

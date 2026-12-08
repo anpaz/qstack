@@ -12,12 +12,14 @@ Usage in a notebook::
 The cell body is parsed by :mod:`qstack.surface.parser`, lowered to a
 ``ModuleOp`` via :mod:`qstack.surface`, verified structurally, and bound
 in the user namespace under the name given on the magic line (default
-``module``).
+``module``).  The cell shows the module as its IR text, as does any cell
+whose value is a module.
 """
 
 from __future__ import annotations
 
 from IPython.core.magic import Magics, cell_magic, magics_class
+from xdsl.dialects.builtin import ModuleOp
 
 from qstack.surface import compile_qasm
 from qstack.visualize import dataflow
@@ -35,4 +37,6 @@ class QStackMagics(Magics):
 
 def load_ipython_extension(ipython) -> None:
     ipython.register_magics(QStackMagics)
+    plain = ipython.display_formatter.formatters["text/plain"]
+    plain.for_type(ModuleOp, lambda module, printer, cycle: printer.text(str(module)))
     ipython.user_ns.setdefault("dataflow", dataflow)

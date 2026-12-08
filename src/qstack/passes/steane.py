@@ -4,20 +4,19 @@ Each source qubit becomes an ordered group of seven target qubits.  Fresh
 groups are prepared as encoded logical zero and Clifford gates act transversally;
 logical S is S then Z on every qubit.  A preparation, such as a magic state,
 becomes a ``qec.factory`` for a later pass to implement.
-Each logical syndrome extraction measures the Z checks and then the X checks,
-applying the correction each syndrome selects.  Measurement produces seven
-physical bits and returns one decoded logical bit.
+Each logical syndrome extraction measures each check in turn, the Z checks
+first, and applies the check's destabilizer when it gives 1; it does not
+correct errors.  Measurement produces seven physical bits and returns one
+decoded logical bit.
 
-Syndrome extraction and correction are emitted as private helper kernels.  For
-each kind of check, a selector chooses the correction kernel from its three-bit
-syndrome, while a decoder converts physical measurement results to the source
-program's bit.
+The check measurements and destabilizers are emitted as private helper
+kernels.  One selector returns a check's bit as the case to run, while a
+decoder converts physical measurement results to the source program's bit.
 Each pass invocation creates its own declarations and helper symbols.
 """
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Sequence
 
 from xdsl.dialects.builtin import ModuleOp
@@ -37,13 +36,12 @@ from qstack.passes.contracts import QubitGroup
 from qstack.passes.stabilizer_code import StabilizerCodePass, syndrome_table
 from qstack.runtime.registry import CallbackRegistry
 
-logger = logging.getLogger("qstack")
 _WIDTH = 7
 _FAMILY = "steane"
 _DECODER_IMPLEMENTATION = f"{_FAMILY}:decode"
 
-# Each tuple is the support of one parity check.  Their order determines both
-# the three returned syndrome bits and the keys in _SYNDROME_TABLE.
+# Each tuple is the support of one parity check.  Their order determines the
+# keys in _SYNDROME_TABLE, which the decoder uses to correct one measured bit.
 _STABILIZER_SUPPORTS = ((0, 1, 3, 4), (0, 2, 3, 5), (1, 2, 3, 6))
 _STEANE_ENCODING = Encoding(
     _WIDTH,
@@ -65,18 +63,6 @@ ZERO_FANOUT = ((4, 0), (4, 1), (4, 3), (5, 0), (5, 2), (5, 3), (6, 1), (6, 2), (
 
 class SteaneLoweringError(PassError):
     """Raised when a module is outside the supported Steane fragment."""
-
-
-def steane_syndrome_label(bits: tuple[int, ...]) -> str:
-    """Select the correction case identified by a three-bit Steane syndrome.
-
-    Case labels are strings because they name entries in ``qstack.select``.
-    The all-zero syndrome selects the identity case; every other syndrome
-    identifies the physical qubit on which the correction acts.
-    """
-    fault = _SYNDROME_TABLE[tuple(bits)]
-    logger.debug("syndrome: %s, correction: %s", tuple(bits), fault)
-    return "none" if fault is None else str(fault)
 
 
 def steane_decode_bits(bits: tuple[int, ...]) -> int:
@@ -111,7 +97,7 @@ class SteaneLowering(StabilizerCodePass):
     The pass prepares encoded zero at each allocation, applies the
     supported logical Cliffords transversally, widens each preparation into
     the encoded state it must prepare, and lowers each logical
-    syndrome extraction to measurement and correction. Logical measurement measures every
+    syndrome extraction to per-check measurements and fixups. Logical measurement measures every
     qubit in the group and invokes the generated decoder.
     """
 

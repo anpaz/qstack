@@ -4,7 +4,7 @@ import pytest
 
 from qstack.compilation import CompilationResult, module_text, parse_module
 from qstack.dialect.cliffords import CxOp, XOp
-from qstack.dialect.core import AllocOp, KernelOp, MeasureOp
+from qstack.dialect.core import AllocOp, KernelOp, MeasureOp, SelectOp
 from qstack.dialect.qec import SyndromeExtractionOp
 from qstack.passes import (
     LoweringPass,
@@ -13,11 +13,12 @@ from qstack.passes import (
     lower_rep3_bit,
     lower_rep3_phase,
 )
-from qstack.passes.stabilizer_code import StabilizerChecks
+from qstack.passes import stabilizer_code
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface import compile_qasm
-from qstack.verification import installed_rule_backends, verify
+from qstack.verification import installed_rule_backends
 from qstack.verification.model import CaseTag
+from qstack.verification.verifier import _check_step
 
 _ONE = """QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
@@ -93,10 +94,10 @@ def test_insertion_is_verified_by_its_matrix_and_not_its_placement(tmp_path):
 
     source = compile_qasm(_ONE)
     good = inject_syndrome_extraction(source).save(tmp_path / "injection.json")
-    assert verify(CompilationResult.load(good.artifact_path)).status == "VERIFIED"
+    assert _check_step(CompilationResult.load(good.artifact_path)).status == "VERIFIED"
     bad = InsertX().run(source)
     (rule,) = (rule for rule in bad.witness.rules if rule.kind == "identity_insertion")
-    (verdict,) = (verdict for verdict in verify(bad).rules if verdict.rule == rule.id)
+    (verdict,) = (verdict for verdict in _check_step(bad).rules if verdict.rule == rule.id)
     assert verdict.status == "REFUTED"
 
 
@@ -106,68 +107,56 @@ def test_rep3_lowers_explicit_syndrome_operations(lowering):
         pytest.skip("install ./verifiers/pauliverse")
     registry = CallbackRegistry()
     step = lowering(inject_syndrome_extraction(compile_qasm(_ONE)), registry)
-    assert Machine(num_qubits=5, registry=registry).single_shot(step) == [1]
+    assert Machine(num_qubits=4, registry=registry).single_shot(step) == [1]
     assert not any(isinstance(op, SyndromeExtractionOp) for op in step.module.walk())
-    pauli = "X" if lowering is lower_rep3_bit else "Z"
     text = module_text(step.module)
     # Tags describe the claim, so they are on its rule and not in the IR.
-    assert "qstack.fixes" not in text
+    assert "outcomes" not in text
     assert module_text(parse_module(text)) == text
-    report = verify(step)
+    report = _check_step(step)
     verdicts = {result.rule: result for result in report.rules}
     claims = {rule.id: sum(claim.rule == rule.id for claim in step.witness.claims) for rule in step.witness.rules}
 
-    # With one kind of check, each extraction lowers directly to its round.
-    (extraction,) = (rule for rule in step.witness.rules if rule.kind == "fixup")
-    assert [op.name for op in extraction.source.operations] == [SyndromeExtractionOp.name]
-    assert extraction.case_tags == tuple(CaseTag(str(qubit), fixes=(qubit, pauli)) for qubit in range(3))
-    assert not any(rule.kind == "gate" and not rule.target.operations for rule in step.witness.rules)
-    assert claims[extraction.id] == 2
-
-    # Every case is checked on its own, each correction after the error it fixes.
-    verdict = verdicts[extraction.id]
-    assert verdict.status == "VERIFIED"
-    assert not verdict.obligations
-    assert all(case.status == "VERIFIED" for case in verdict.cases)
-    assert {case.label: case.detail for case in verdict.cases} == {
-        "none": "keeps the logical action on every noiseless branch",
-        **{str(qubit): f"fixes {pauli} on qubit {qubit}" for qubit in range(3)},
-    }
+    # Each extraction is the identity followed by one fixup per check.
+    (identity,) = (rule for rule in step.witness.rules if rule.kind == "gate" and not rule.target.operations)
+    assert [op.name for op in identity.source.operations] == [SyndromeExtractionOp.name]
+    rounds = [rule for rule in step.witness.rules if rule.kind == "fixup"]
+    assert len(rounds) == 2
+    for rule in rounds:
+        assert not rule.source.operations
+        assert rule.case_tags == (CaseTag(0, "done", ((0, 0),)), CaseTag(0, "fixup", ((0, 1),)))
+        assert claims[rule.id] == claims[identity.id] == 2
+        verdict = verdicts[rule.id]
+        assert verdict.status == "VERIFIED"
+        (selector,) = verdict.obligations
+        assert (selector.kind, selector.outcomes) == ("selector", {"0": "done", "1": "fixup"})
     assert report.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
-    assert {obligation.kind for item in report.rules for obligation in item.obligations} == {"decoder"}
+    assert {obligation.kind for item in report.rules for obligation in item.obligations} == {"decoder", "selector"}
     assert all(kernel.status == "VERIFIED" for kernel in report.kernels)
 
 
-@pytest.mark.parametrize(
-    ("tags", "refuted"),
-    [
-        ({"0": (1, "X"), "1": (0, "X")}, {"0", "1"}),
-        ({"2": None}, {"2"}),
-        ({"2": (2, "Z")}, {"2"}),
-    ],
-    ids=["swapped", "missing", "wrong-pauli"],
-)
-def test_a_case_that_does_not_fix_its_tagged_error_is_refuted(tags, refuted, monkeypatch):
+def _rounds_with(monkeypatch, tags):
     if not any(backend.name == "pauliverse" for backend in installed_rule_backends()):
         pytest.skip("install ./verifiers/pauliverse")
 
-    claims = StabilizerChecks.claims
+    def check_tags(operations, selector):
+        return tags if any(isinstance(op, SelectOp) for op in operations) else ()
 
-    def mistagged(self, source, group, context):
-        (claim,) = claims(self, source, group, context)
-        fixes = {tag.label: tag.fixes for tag in claim.case_tags}
-        for label, tag in tags.items():
-            if tag is None:
-                del fixes[label]
-            else:
-                fixes[label] = tag
-        return [replace(claim, case_tags=tuple(CaseTag(label, fixes=tag) for label, tag in fixes.items()))]
+    monkeypatch.setattr(stabilizer_code, "check_tags", check_tags)
+    step = lower_rep3_bit(inject_syndrome_extraction(compile_qasm(_ONE)), CallbackRegistry())
+    report = _check_step(step, cache=False)
+    rounds = {rule.id for rule in step.witness.rules if rule.kind == "fixup"}
+    return report, [item for item in report.rules if item.rule in rounds]
 
-    monkeypatch.setattr(StabilizerChecks, "claims", mistagged)
-    report = verify(lower_rep3_bit(inject_syndrome_extraction(compile_qasm(_ONE)), CallbackRegistry()))
+
+def test_a_round_that_fixes_a_check_that_gave_0_is_refuted(monkeypatch):
+    report, rounds = _rounds_with(monkeypatch, (CaseTag(0, "done", ((0, 1),)), CaseTag(0, "fixup", ((0, 0),))))
     assert report.status == "REFUTED"
-    (verdict,) = (item for item in report.rules if item.cases)
-    assert verdict.status == "REFUTED"
-    assert {case.label for case in verdict.cases if case.status == "REFUTED"} == refuted
-    detail = next(case.detail for case in verdict.cases if case.status == "REFUTED")
-    assert detail.startswith("does not keep the logical action" if None in tags.values() else "does not fix")
+    assert {item.status for item in rounds} == {"REFUTED"}
+
+
+def test_a_round_whose_select_is_not_tagged_is_unsupported(monkeypatch):
+    report, rounds = _rounds_with(monkeypatch, ())
+    assert report.status == "UNSUPPORTED"
+    assert {item.status for item in rounds} == {"UNSUPPORTED"}
+    assert all("no case of @rep3_bit.2:fix_check is tagged for its bits 0" in item.detail for item in rounds)

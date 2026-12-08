@@ -14,7 +14,8 @@ from qstack.runtime import CallbackRegistry
 from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
 from qstack.validation import validate_module
-from qstack.verification import generate_docket, verify
+from qstack.verification import generate_docket
+from qstack.verification.verifier import _check_step
 
 PREPARE_ONE = """
 QSTACKQASM 0.1;
@@ -80,7 +81,7 @@ def test_rep3_witness_covers_widened_recursive_selector() -> None:
     assert result.witness is not None
     (selector_rule,) = (rule for rule in result.witness.rules if rule.source.operations[0].name == "qstack.select")
     assert selector_rule.kind == "widening"
-    report = verify(result, backends=())
+    report = _check_step(result, backends=())
     assert report.status == "UNSUPPORTED"
     assert report.kernels and all(kernel.status == "VERIFIED" for kernel in report.kernels)
     verdicts = {item.rule: item for item in report.rules}

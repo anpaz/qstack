@@ -4,18 +4,16 @@ from xdsl.dialects.builtin import ArrayAttr, StringAttr
 from xdsl.utils.exceptions import VerifyException
 
 from qstack.dialect import QubitType
-from qstack.dialect.core import PreparationOp
-from qstack.dialect.qec import FactoryOp
-from qstack.encoding import Encoding, _pauli_matrix
+from qstack.dialect.core import DerivedOp, UnitaryGateOp, is_preparation
+from qstack.dialect.magic import TStateOp
+from qstack.dialect.qec import EncodeOp, FactoryOp
+from qstack.dialect.registry import registered_isa_dialects
+from qstack.encoding import _pauli_matrix
 from qstack.passes.steane import _STEANE_ENCODING
 
 
 def _expectation(state: np.ndarray, word: str) -> float:
     return float(np.vdot(state, _pauli_matrix(word) @ state).real)
-
-
-def _logical_y(encoding: Encoding) -> np.ndarray:
-    return 1j * _pauli_matrix(encoding.logical_x) @ _pauli_matrix(encoding.logical_z)
 
 
 @pytest.mark.parametrize("bit", [0, 1])
@@ -26,18 +24,35 @@ def test_logical_basis_states_are_fixed_by_the_code(bit):
     assert np.isclose(_expectation(state, _STEANE_ENCODING.logical_z), 1 - 2 * bit)
 
 
-def test_a_factory_keeps_its_logical_bloch_vector():
+def test_every_operation_has_one_meaning():
+    """A derived operation has no unitary, so its definition and a matrix cannot disagree."""
+    for dialect in registered_isa_dialects():
+        for op_type in dialect.operations:
+            assert not (issubclass(op_type, DerivedOp) and issubclass(op_type, UnitaryGateOp)), op_type.name
+
+
+def test_the_magic_state_is_defined_as_h_then_t_on_a_fresh_qubit():
+    op = TStateOp()
+    assert is_preparation(op)
+    operations, outputs = op.definition(())
+    assert [o.name for o in operations] == ["qstack.alloc", "cliffords.h", "magic.t"]
+    state = np.eye(2)[0]
+    for gate in operations[1:]:
+        state = gate.unitary() @ state
+    assert np.allclose(state, np.array([1, np.exp(1j * np.pi / 4)]) / np.sqrt(2))
+    assert outputs == [operations[-1].results[0]]
+
+
+def test_a_factory_is_its_preparation_then_an_encode_in_its_code():
     op = FactoryOp("magic.t_state", _STEANE_ENCODING, 1)
     op.verify()
-    assert isinstance(op, PreparationOp)
+    assert is_preparation(op)
     assert op.encoding == _STEANE_ENCODING
-    state = op.state()
-    assert state.shape == (2**7,)
-    # T|+> has logical X and Y expectations cos(pi/4) and sin(pi/4), and no Z.
-    x = _expectation(state, _STEANE_ENCODING.logical_x)
-    y = float(np.vdot(state, _logical_y(_STEANE_ENCODING) @ state).real)
-    z = _expectation(state, _STEANE_ENCODING.logical_z)
-    assert np.allclose((x, y, z), (np.sqrt(0.5), np.sqrt(0.5), 0))
+    (preparation, encode), outputs = op.definition(())
+    assert isinstance(preparation, TStateOp)
+    assert isinstance(encode, EncodeOp) and encode.encoding == _STEANE_ENCODING
+    assert list(encode.qubits) == list(preparation.results)
+    assert outputs == list(encode.results) and len(outputs) == 7
 
 
 def test_a_factory_returns_whole_bundles():
@@ -56,5 +71,5 @@ def test_a_factory_returns_whole_bundles():
 
 def test_a_factory_names_a_preparation():
     op = FactoryOp("cliffords.h", _STEANE_ENCODING, 1)
-    with pytest.raises(ValueError):
-        op.state()
+    with pytest.raises(ValueError, match="is not a preparation"):
+        op.definition(())

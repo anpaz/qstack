@@ -28,7 +28,7 @@ from qstack.dialect.core import BitType
 from qstack.verification.model import Claim, KernelBoundary, Pattern, Rule, ValueRef, Witness
 from qstack.verification.patterns import QUBIT
 from qstack.verification.plugins import RuleResult
-from qstack.verification.verifier import VerificationReport, verify
+from qstack.verification.verifier import CheckedCompilation, VerificationReport, _check_step
 from qstack.verification.witness_check import KernelResult, _callback_sources, _host_sequence, _kernels
 
 BIT = str(BitType())
@@ -273,7 +273,7 @@ def _navigation(label: str, entries: list[tuple[str, str, str]], extra: str = ""
         f'<a href="#{link}"><span>{escape(name)}</span>{annotation}</a>' for link, name, annotation in entries
     )
     content = links + extra or '<p class="muted">None recorded</p>'
-    return f'<details open><summary>{label}</summary>{content}</details>'
+    return f"<details open><summary>{label}</summary>{content}</details>"
 
 
 def _introduced_kernel_list(
@@ -305,6 +305,31 @@ def _available_backends(report: VerificationReport | None) -> str:
     return f'<p><strong>Available rule backends</strong> {escape(available or "Not recorded")}</p>'
 
 
+def _mask(word: str) -> str:
+    """A signed Z-type word as a mask over the decoder's bits: 1 where it has Z."""
+    return escape(word[1:].translate(str.maketrans("IZ", "01")))
+
+
+def _decoder_premise(logical_z: str, stabilizers: Sequence[str], context: str) -> str:
+    """A decoder's premise in terms of its bits: the words become masks, and a ``-`` sign flips a parity."""
+    parity = "the opposite of the parity" if logical_z.startswith("-") else "the parity"
+    returns = f"Must return {parity} of its bits masked by <code>{_mask(logical_z)}</code>"
+    if not stabilizers:
+        return f"<p>{returns}, for every input.{context}</p>"
+    if all(word.startswith("+") for word in stabilizers):
+        condition = "for every input whose bits, masked by each of these, have even parity:"
+        masks = "".join(f"<li><code>{_mask(word)}</code></li>" for word in stabilizers)
+    else:
+        condition = "for every input whose bits, masked by each of these, have the parity shown:"
+        masks = "".join(
+            f"<li><code>{_mask(word)}</code> {'odd' if word.startswith('-') else 'even'}</li>" for word in stabilizers
+        )
+    return (
+        f'<p>{returns},<br>{condition}</p><ul class="sites">{masks}</ul>'
+        f"<p>Inputs that fail this can only arise from noise; any result is allowed for them.{context}</p>"
+    )
+
+
 def _rule_panel(
     rule: Rule,
     report: RuleResult | None,
@@ -334,16 +359,19 @@ def _rule_panel(
             obligation_link = f"{link}-obligation-{i}"
             kind = escape(obligation.kind)
             obligation_entries.append((obligation_link, f"@{obligation.symbol}", f'<span class="muted">{kind}</span>'))
-            rows = "".join(
-                f"<li><code>{escape(bits)}</code> → <code>{escape(str(value))}</code></li>"
-                for bits, value in sorted(obligation.outcomes.items())
-            )
             context = " The callback must preserve its context." if obligation.preserves_context else ""
+            if obligation.logical_z is not None:
+                body = _decoder_premise(obligation.logical_z, obligation.stabilizers, context)
+            else:
+                rows = "".join(
+                    f"<li><code>{escape(bits)}</code> → <code>{escape(str(value))}</code></li>"
+                    for bits, value in sorted(obligation.outcomes.items())
+                )
+                body = f'<p>Required {kind} outputs for the inputs its tags claim.{context}</p><ul class="sites">{rows}</ul>'
             backend += (
                 f'<details class="classical-obligation" id="{obligation_link}">'
-                f'<summary>Classical obligation for <code>@{escape(obligation.symbol)}</code></summary>'
-                f'<p>Required {kind} outputs for reachable inputs.{context}</p>'
-                f'<ul class="sites">{rows}</ul></details>'
+                f"<summary>Classical obligation for <code>@{escape(obligation.symbol)}</code></summary>"
+                f"{body}</details>"
             )
     if report and report.cases:
         cases = "".join(
@@ -351,7 +379,7 @@ def _rule_panel(
             f"(<code>@{escape(case.kernel)}</code>) {_status(case.status)} · {escape(case.detail)}</li>"
             for case in report.cases
         )
-        backend += f'<details><summary>Correction cases</summary><ul class="sites">{cases}</ul></details>'
+        backend += f'<details><summary>Select cases</summary><ul class="sites">{cases}</ul></details>'
     diagrams = "".join(
         f'<section><h3>{side} pattern</h3><div class="graph-frame" role="region" '
         f'aria-label="{side} pattern" tabindex="0">{svgs[f"{link}-{side}"]}</div></section>'
@@ -404,7 +432,7 @@ def _match_report(
         except ArtifactError as exc:
             raise ValueError(
                 "Verification report has no artifact fingerprint and its original artifact "
-                "is unavailable. Run verify() on the saved compilation step and save the new report."
+                "is unavailable. Run verify() on the compilation and save its report."
             ) from exc
     if fingerprint != artifact.fingerprint():
         raise ValueError("verification report belongs to a different compilation artifact")
@@ -438,9 +466,11 @@ def generate_docket(
     report: VerificationReport | str | Path | None = None,
     witness_only: bool = False,
 ) -> VerificationReport | None:
-    """Write Docket HTML and return the verification report used to render it.
+    """Write Docket HTML for one compilation step and return the report used to render it.
 
-    By default, verify the compilation step when ``report`` is ``None``.
+    When ``report`` is ``None``, a :class:`CheckedCompilation` gives its last
+    step's report, and any other result or saved step is checked here.  A
+    refuted step is rendered, not raised.
     Pass ``witness_only=True`` to skip verification, render only the witness,
     and return ``None``. This option is mutually exclusive with a report.
     """
@@ -470,7 +500,10 @@ def generate_docket(
     ):
         raise ValueError("compilation result differs from its saved step artifact")
     if report is None and not witness_only:
-        report = verify(compilation)
+        if isinstance(compilation, CheckedCompilation) and compilation.report is not None:
+            report = compilation.report
+        else:
+            report = _check_step(compilation)
     matched_by_path = report is not None and _match_report(report, artifact, artifact_path)
     missing_status = "NOT_CHECKED" if report else None
     missing_kernel_status = "NOT_RECORDED" if matched_by_path else missing_status
@@ -559,7 +592,9 @@ def generate_docket(
             link = f"rule-{i}"
             verdict = rule_results.get(rule.id)
             rule_entries.append((link, _rule_name(rule), _status(verdict.status if verdict else missing_status)))
-            panel, obligations = _rule_panel(rule, verdict, claims_by_rule[rule.id], kernel_links, svgs, link, missing_status)
+            panel, obligations = _rule_panel(
+                rule, verdict, claims_by_rule[rule.id], kernel_links, svgs, link, missing_status
+            )
             panels.append(panel)
             obligation_entries.extend(obligations)
 

@@ -1,15 +1,19 @@
 """What passes into a CSS stabilizer code share.
 
 ``StabilizerChecks`` describes a code's checks, read from its encoding, and
-builds its syndrome circuits, correction kernels and selectors.
-``StabilizerCodePass`` is the parent of the code passes: it turns each logical
-syndrome extraction into the claims ``StabilizerChecks`` makes for it.
+builds the circuits that measure them and the fixups that follow: one helper
+kernel per check, which measures it, and one per check that applies its
+destabilizer, a Pauli that flips that check and no other and leaves the
+logical state alone.  ``StabilizerCodePass`` is the parent of the code
+passes: it turns each logical syndrome extraction into one fixup claim per
+check, tags the cases of every select it introduces, and states what each
+measurement's decoder returns.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import ClassVar
 
@@ -17,36 +21,24 @@ from xdsl.dialects.builtin import ModuleOp, SymbolRefAttr
 from xdsl.ir import Block, Operation, Region, SSAValue
 
 from qstack.dialect import BitType, QubitType
-from qstack.dialect.cliffords import CxOp, HOp, XOp, ZOp
+from qstack.dialect.cliffords import CxOp, HOp, XOp, YOp, ZOp
 from qstack.dialect.core import (
     AllocOp,
     CallOp,
+    DecodeOp,
     KernelOp,
     MeasureOp,
     ReturnOp,
     SelectOp,
     SelectorOp,
+    UnitaryGateOp,
 )
 from qstack.dialect.qec import SyndromeExtractionOp
-from qstack.encoding import Encoding
+from qstack.encoding import Encoding, destabilizers, readout_premise
 from qstack.passes.base import LoweringContext, LoweringPass, require_qubit_group
-from qstack.passes.contracts import QubitGroup, Replacement
+from qstack.passes.contracts import FIXUP_CASES, QubitGroup, Replacement, fixup_case, fixup_tags
 from qstack.runtime.registry import CallbackRegistry
-from qstack.verification.model import CaseTag
-
-
-@dataclass(frozen=True)
-class _SyndromeRound:
-    """The helpers of one kind of check: its syndrome kernel, selector and corrections.
-
-    ``corrections[i]`` applies ``pauli`` to qubit ``i``, so it fixes that error.
-    """
-
-    kernel: str
-    selector: str
-    arity: int
-    corrections: tuple[str, ...]
-    pauli: str
+from qstack.verification.model import CaseTag, DecoderPremise
 
 
 def syndrome_table(supports: Sequence[Sequence[int]], width: int) -> dict[tuple[int, ...], int | None]:
@@ -68,20 +60,19 @@ def syndrome_table(supports: Sequence[Sequence[int]], width: int) -> dict[tuple[
 
 @dataclass(frozen=True)
 class StabilizerChecks:
-    """Build syndrome circuits, correction kernels and selectors for a CSS code.
+    """Build check circuits, destabilizer kernels and the fixup selector for a CSS code.
 
     ``width`` is the number of physical qubits in a code block.  ``z_checks``
-    are the supports of the code's Z checks, which detect bit flips and are
-    corrected with X.  ``x_checks`` are the supports of its X checks, which
-    detect phase flips and are corrected with Z.  A code may have only one
-    kind; a self-dual code such as Steane's has the same supports for both.
-    Each kind has its own syndrome kernel, corrections and selector.
+    are the supports of the code's Z checks and ``x_checks`` those of its X
+    checks; a code may have only one kind.  ``destabilizers`` holds, for each
+    check, Z checks first, the Pauli word that fixes it.
     """
 
     family: str
     width: int
     z_checks: tuple[tuple[int, ...], ...] = ()
     x_checks: tuple[tuple[int, ...], ...] = ()
+    destabilizers: tuple[str, ...] = ()
 
     @classmethod
     def from_encoding(cls, family: str, encoding: Encoding) -> StabilizerChecks:
@@ -90,103 +81,135 @@ class StabilizerChecks:
         A word with only Z and I is a Z check, and a word with only X and I is
         an X check, each on the qubits where it is not I.  Any other word, or a
         minus sign, is not a check this class can build, so it raises
-        ``ValueError``.
+        ``ValueError``.  Each check's destabilizer comes from the encoding.
         """
-        checks: dict[str, list[tuple[int, ...]]] = {"Z": [], "X": []}
+        kinds = []
         for word in encoding.stabilizers:
             sign, letters = word[0], word[1:]
-            kinds = set(letters) - {"I"}
-            if sign != "+" or len(kinds) != 1 or not kinds <= {"X", "Z"}:
+            kind = set(letters) - {"I"}
+            if sign != "+" or len(kind) != 1 or not kind <= {"X", "Z"}:
                 raise ValueError(f"stabilizer {word} is not a CSS check with a + sign")
-            (kind,) = kinds
-            checks[kind].append(tuple(index for index, letter in enumerate(letters) if letter == kind))
-        return cls(family, encoding.physical_qubits, tuple(checks["Z"]), tuple(checks["X"]))
+            kinds.append(kind.pop())
+        checks: dict[str, list[tuple[tuple[int, ...], str]]] = {"Z": [], "X": []}
+        for word, kind, fix in zip(encoding.stabilizers, kinds, destabilizers(encoding), strict=True):
+            checks[kind].append((tuple(index for index, letter in enumerate(word[1:]) if letter == kind), fix))
+        ordered = (*checks["Z"], *checks["X"])
+        return cls(
+            family,
+            encoding.physical_qubits,
+            tuple(support for support, _ in checks["Z"]),
+            tuple(support for support, _ in checks["X"]),
+            tuple(fix for _, fix in ordered),
+        )
 
-    def _kinds(self) -> tuple[tuple[str, tuple[tuple[int, ...], ...], bool], ...]:
-        """Return each kind of check the code has as ``(basis, supports, phase)``, Z checks first."""
-        kinds = (("bit", self.z_checks, False), ("phase", self.x_checks, True))
-        return tuple(kind for kind in kinds if kind[1])
+    def _checks(self) -> tuple[tuple[tuple[int, ...], bool], ...]:
+        """Each check as ``(support, phase)``, Z checks first; ``phase`` marks an X check."""
+        return (*((support, False) for support in self.z_checks), *((support, True) for support in self.x_checks))
 
-    def prepare(self, module: ModuleOp, context: LoweringContext) -> None:
-        """Add the helper kernels and selectors once, if the module extracts syndromes."""
-        if not any(isinstance(op, SyndromeExtractionOp) for op in module.walk()):
+    def prepare(self, module: ModuleOp, context: LoweringContext, *, preparation: bool = False) -> None:
+        """Declare the selector once, if the module needs check measurements.
+
+        A module needs them if it extracts syndromes or, when ``preparation``
+        is set because the pass prepares logical zero by measuring checks, if
+        it allocates.  The helper kernels of a check are added the first time
+        a round measures it, so the module gains no kernel it never calls.
+        """
+        uses = (SyndromeExtractionOp, AllocOp) if preparation else (SyndromeExtractionOp,)
+        if not any(isinstance(op, uses) for op in module.walk()):
             return
-        width = self.width
+        selector = SelectorOp(f"{self.family}.{context.pass_index}:fix_check", 1)
+        context.compiler_callbacks["fix_check"] = selector
+        context.data["check_kernels"] = {}
 
-        source = f"{self.family}.{context.pass_index}"
+    def _kernels(self, context: LoweringContext, index: int) -> tuple[str, str, str]:
+        """The names of the identity, check ``index``'s measurement and its destabilizer, added on first use."""
         stem = f"__qstack_{self.family}_{context.pass_index}"
-        identity = f"{stem}_identity"
-        context.helper_kernels.append(_correction_kernel(identity, width))
-        context.data["syndrome_identity"] = identity
+        added = context.data["check_kernels"]
+        names = (f"{stem}_identity", f"{stem}_check_{index}", f"{stem}_fix_{index}")
+        if names[0] not in added:
+            added[names[0]] = _pauli_kernel(names[0], "+" + "I" * self.width)
+            context.helper_kernels.append(added[names[0]])
+        if names[1] not in added:
+            support, phase = self._checks()[index]
+            added[names[1]] = _syndrome_kernel(names[1], self.width, (support,), phase=phase)
+            added[names[2]] = _pauli_kernel(names[2], self.destabilizers[index])
+            context.helper_kernels.extend((added[names[1]], added[names[2]]))
+        return names
 
-        rounds = []
-        for basis, supports, phase in self._kinds():
-            kernel = f"{stem}_{basis}_syndrome"
-            selector = SelectorOp(f"{source}:{basis}_syndrome", len(supports))
-            context.compiler_callbacks[f"{basis}_syndrome"] = selector
-            context.helper_kernels.append(_syndrome_kernel(kernel, width, supports, phase=phase))
-            gate = ZOp if phase else XOp
-            corrections = tuple(f"{stem}_correct_{'z' if phase else 'x'}_{index}" for index in range(width))
-            context.helper_kernels.extend(
-                _correction_kernel(name, width, gate, index) for index, name in enumerate(corrections)
+    def round(
+        self, data: Sequence[SSAValue], context: LoweringContext, checks: Sequence[int]
+    ) -> tuple[list[Operation], tuple[SSAValue, ...]]:
+        """Measure each of ``checks`` in turn and, if it gives 1, apply its destabilizer.
+
+        Each check is a call to its helper kernel followed by a one-bit select
+        of the identity or its destabilizer.  Returns the operations and the
+        data qubits after them.
+        """
+        operations: list[Operation] = []
+        types = [QubitType()] * self.width
+        selector = context.compiler_callbacks["fix_check"]
+        assert isinstance(selector, SelectorOp)
+        for index in checks:
+            identity, measure, flip = self._kernels(context, index)
+            call = CallOp(measure, data, [BitType(), *types])
+            select = SelectOp(
+                callee=selector.sym_name.data,
+                bit_operands=call.results[:1],
+                cases=dict(zip(FIXUP_CASES, (SymbolRefAttr(identity), SymbolRefAttr(flip)))),
+                case_arguments=call.results[1:],
+                result_types=types,
             )
-            rounds.append(_SyndromeRound(kernel, selector.sym_name.data, len(supports), corrections, _PAULIS[gate]))
-        context.data["syndrome_rounds"] = tuple(rounds)
+            operations.extend((call, select))
+            data = tuple(select.results)
+        return operations, tuple(data)
 
     def claims(self, source: SyndromeExtractionOp, group: QubitGroup, context: LoweringContext) -> list[Replacement]:
-        """Return the claims that implement one extraction, a round per kind of check.
+        """Return the claims that implement one extraction: the identity, then one fixup per check.
 
-        Each round measures one kind of check and applies the correction the
-        syndrome selects.  Each claim tags each correction case with the error
-        it fixes; the identity case is the default.  A code with one kind of
-        check replaces the extraction with its round.  A code with both kinds
-        replaces the extraction with the identity and inserts each round after
-        it as a claim against the identity, so each claim has one ``select``.
-        A round's syndrome bits go only to its own ``select``, so no bit leaves
-        its claim.
+        The extraction's matrix is the identity, so its claim is a gate rule
+        with an empty target.  Each check is then inserted as a fixup claim
+        against the identity, which measures the check and applies its
+        destabilizer if it gives 1.  In the code space every check gives 0.
         """
-        data = group.qubits
-        data_types = [QubitType()] * len(data)
-        rounds = []
-        last = None
-        for round_ in context.data["syndrome_rounds"]:
-            extract = CallOp(round_.kernel, data, [BitType()] * round_.arity + data_types)
-            cases = {"none": SymbolRefAttr(context.data["syndrome_identity"])}
-            cases.update({str(index): SymbolRefAttr(name) for index, name in enumerate(round_.corrections)})
-            last = SelectOp(
-                callee=round_.selector,
-                bit_operands=extract.results[: round_.arity],
-                cases=cases,
-                case_arguments=extract.results[round_.arity :],
-                result_types=data_types,
-            )
-            # The identity case is the default; each correction case undoes one error.
-            tags = tuple(CaseTag(str(index), fixes=(index, round_.pauli)) for index in range(len(round_.corrections)))
-            extract.location = last.location = source.location
-            data = tuple(last.results)
-            rounds.append((extract, last, tags))
-        if last is not None:
-            # As in other lowerings, the operation that produces the final
-            # representation carries the source operation's attributes.
-            last.attributes.update(source.attributes)
         (value,), (result,) = source.operands, source.results
-        if len(rounds) == 1:
-            ((extract, select, tags),) = rounds
-            outputs = ((result, QubitGroup(tuple(select.results))),)
-            return [Replacement((source,), (extract, select), ((value, group),), outputs, tags, kind="fixup")]
-        # The extraction's matrix is the identity, so the empty target is a gate rule.
         claims = [Replacement((source,), (), ((value, group),), ((result, group),), kind="gate")]
-        for extract, select, tags in rounds:
-            outputs = ((result, QubitGroup(tuple(select.results))),)
-            claims.append(Replacement((), (extract, select), claims[-1].outputs, outputs, tags, kind="fixup"))
+        for index in range(len(self.destabilizers)):
+            operations, data = self.round(claims[-1].outputs[0][1].qubits, context, (index,))
+            for op in operations:
+                op.location = source.location
+            if index == len(self.destabilizers) - 1:
+                # As in other lowerings, the operation that produces the final
+                # representation carries the source operation's attributes.
+                operations[-1].attributes.update(source.attributes)
+            outputs = ((result, QubitGroup(data)),)
+            claims.append(Replacement((), tuple(operations), claims[-1].outputs, outputs, kind="fixup"))
         return claims
 
     def register_callbacks(self, registry: CallbackRegistry) -> None:
-        """Install a stateless selector per kind of check, mapping a syndrome to its correction case."""
-        for basis, supports, _ in self._kinds():
-            implementation = f"{self.family}:{basis}_syndrome"
-            if not registry.has_selector(implementation):
-                registry.selector(implementation)(_correction_selector(syndrome_table(supports, self.width)))
+        """Install the stateless selector that returns a check's bit as the case to run."""
+        implementation = f"{self.family}:fix_check"
+        if not registry.has_selector(implementation):
+            registry.selector(implementation)(_fix_check)
+
+
+def _fix_check(bits: tuple[int, ...]) -> str:
+    """Run case ``fixup``, the destabilizer, when the check gives 1, and case ``done`` otherwise."""
+    (bit,) = bits
+    return fixup_case(bit)
+
+
+def check_tags(operations: Sequence[Operation], selector: str) -> tuple[CaseTag, ...]:
+    """Tag the cases of every select of ``selector`` among ``operations``: ``done`` on 0, ``fixup`` on 1.
+
+    A select is named by its position among the selects of ``operations``.
+    """
+    selects = [op for op in operations if isinstance(op, SelectOp)]
+    return tuple(
+        tag
+        for index, op in enumerate(selects)
+        if op.callee.root_reference.data == selector
+        for tag in fixup_tags(index)
+    )
 
 
 class StabilizerCodePass(LoweringPass):
@@ -195,12 +218,16 @@ class StabilizerCodePass(LoweringPass):
     A subclass declares its ``encoding`` and ``family``, and its ``checks``
     are read from the encoding.  Every operation but
     ``qec.syndrome_extraction`` goes to the pass's handlers and becomes one
-    claim.  Each extraction becomes the claims ``checks`` makes for it, so a
-    code with both kinds of check gets one claim per round.
+    claim.  Each extraction becomes the claims ``checks`` makes for it.  The
+    pass tags the cases of every select of its check selector, and states
+    what the decoder of each measurement returns.
     """
 
     family: ClassVar[str]
-    """The prefix of the pass's callbacks and helper kernels, as in ``steane.2:bit_syndrome``."""
+    """The prefix of the pass's callbacks and helper kernels, as in ``steane.2:fix_check``."""
+
+    prepares_by_projection: ClassVar[bool] = False
+    """Whether the pass prepares logical zero by measuring checks, so allocations need the check kernels."""
 
     @cached_property
     def checks(self) -> StabilizerChecks:
@@ -208,9 +235,9 @@ class StabilizerCodePass(LoweringPass):
         return StabilizerChecks.from_encoding(self.family, self.encoding)
 
     def prepare_run(self, module: ModuleOp) -> LoweringContext:
-        """Add the helper kernels and selectors that the module's syndrome extractions use."""
+        """Add the helper kernels and the selector that the module's checks use."""
         context = super().prepare_run(module)
-        self.checks.prepare(module, context)
+        self.checks.prepare(module, context, preparation=self.prepares_by_projection)
         return context
 
     def lower_body(
@@ -221,6 +248,7 @@ class StabilizerCodePass(LoweringPass):
     ) -> list[Replacement]:
         value_map = dict(inputs)
         replacements = []
+        selector = context.compiler_callbacks.get("fix_check")
         for source in operations:
             operands = tuple(value_map[value] for value in source.operands)
             if isinstance(source, SyndromeExtractionOp):
@@ -229,20 +257,49 @@ class StabilizerCodePass(LoweringPass):
             else:
                 target_operations, outputs, kind = self.lower_operation(source, operands, context)
                 claims = [self.create_replacement(source, operands, target_operations, outputs, context, kind=kind)]
+                if isinstance(source, MeasureOp):
+                    group = require_qubit_group(operands[0], pass_=self, context=context, description=source.name)
+                    try:
+                        premise = self.decoder_premise(group, target_operations)
+                    except ValueError as exc:
+                        raise self.error(context, f"cannot state what the decoder returns: {exc}") from exc
+                    claims = [replace(claims[0], decoder_premise=premise)]
+            if selector is not None:
+                claims = [
+                    replace(claim, case_tags=check_tags(claim.target_operations, selector.sym_name.data))
+                    for claim in claims
+                ]
             for claim in claims:
                 replacements.append(claim)
                 value_map.update(claim.outputs)
         return replacements
 
+    def decoder_premise(self, group: QubitGroup, operations: Sequence[Operation]) -> DecoderPremise:
+        """State what the decoder of a measurement's target returns, from the encoding and the target's gates.
 
-def _correction_selector(table: dict[tuple[int, ...], int | None]):
-    """Return a selector that maps each syndrome in ``table`` to its correction case."""
+        The words are over the decoder's bits, so a letter of a word sits on
+        the wire whose measurement gives that bit.  Raises ``ValueError`` when
+        the target's measurements cannot read logical Z.
+        """
+        wires = {value: index for index, value in enumerate(group.qubits)}
+        gates = []
+        measured: dict[SSAValue, int] = {}
+        bits: list[int] = []
+        for op in operations:
+            if isinstance(op, UnitaryGateOp):
+                positions = tuple(wires[value] for value in op.operands)
+                gates.append((op.unitary(), positions))
+                wires.update(zip(op.results, positions, strict=True))
+            elif isinstance(op, MeasureOp):
+                measured[op.result] = wires[op.qubit]
+            elif isinstance(op, DecodeOp):
+                bits = [measured[bit] for bit in op.bit_operands]
+        logical_z, stabilizers = readout_premise(self.encoding, gates)
 
-    def select_correction(bits: tuple[int, ...]) -> str:
-        fault = table[bits]
-        return "none" if fault is None else str(fault)
+        def over_bits(word: str) -> str:
+            return word[0] + "".join(word[1 + wire] for wire in bits)
 
-    return select_correction
+        return DecoderPremise(over_bits(logical_z), tuple(over_bits(word) for word in stabilizers))
 
 
 def _syndrome_kernel(
@@ -289,22 +346,19 @@ def _syndrome_kernel(
     )
 
 
-def _correction_kernel(name: str, width: int, gate_type=None, index: int | None = None) -> KernelOp:
-    """Build a case kernel that applies ``gate_type`` on qubit ``index``, or nothing.
-
-    A Pauli is its own inverse, so the kernel fixes that same Pauli on that
-    qubit; the claim's tag for the select's case says so.
-    """
-    qubit_types = [QubitType()] * width
+def _pauli_kernel(name: str, word: str) -> KernelOp:
+    """Build a case kernel that applies the Pauli ``word`` to its qubits, one gate per letter that is not I."""
+    letters = word[1:]
+    qubit_types = [QubitType()] * len(letters)
     block = Block(arg_types=qubit_types)
     data = list(block.args)
-    if gate_type is not None:
-        assert index is not None
-        gate = gate_type(data[index])
-        block.add_op(gate)
-        data[index] = gate.result
+    for index, letter in enumerate(letters):
+        if letter != "I":
+            gate = _GATES[letter](data[index])
+            block.add_op(gate)
+            data[index] = gate.result
     block.add_op(ReturnOp(operands=data))
     return KernelOp(name, input_types=qubit_types, result_types=qubit_types, region=Region([block]))
 
 
-_PAULIS = {XOp: "X", ZOp: "Z"}
+_GATES = {"X": XOp, "Y": YOp, "Z": ZOp}

@@ -26,14 +26,14 @@ measure q[1] -> c[1];
     assert is_stim_compatible(module)
 
 
-def test_non_clifford_dialect_is_not_stim_compatible() -> None:
+def test_non_clifford_atom_angle_is_not_stim_compatible() -> None:
     module = _lower("""
 QSTACKQASM 0.1;
 include "qstack/atoms.inc";
 
 qubit[1] q;
 bit[1] c;
-sx q[0];
+rz(0.5) q[0];
 measure q[0] -> c[0];
 """)
 
@@ -41,7 +41,7 @@ measure q[0] -> c[0];
 
     assert not result.ok
     assert result.reason is not None
-    assert "atoms.sx" in result.reason
+    assert "atoms.rz" in result.reason
 
 
 def test_toy_module_becomes_stim_compatible_after_lowering_to_cliffords() -> None:

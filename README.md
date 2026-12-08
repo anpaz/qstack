@@ -34,7 +34,7 @@ the repository root.
 | --- | --- | --- |
 | [Quivalence](verifiers/quivalence/) | Equivalence of small circuits by comparing their matrices | `python -m pip install ./verifiers/quivalence` |
 | [Pauliverse](verifiers/pauliverse/) | Clifford rewrites and stabilizer encodings | `python -m pip install ./verifiers/pauliverse` |
-| [MQT QCEC](verifiers/qcec/) | Equivalence of gate decompositions | `python -m pip install ./verifiers/qcec` |
+| [MQT QCEC](verifiers/qcec/) | Equivalence of gate decompositions, and stabilizer-code encoders | `python -m pip install ./verifiers/qcec` |
 
 ## Compile, verify, and run a program
 
@@ -55,19 +55,23 @@ bit[1] c;
 x q[0];
 measure q[0] -> c[0];
 """)
-step = lower_cliffords_to_h2(source)
-report = verify(step)
+step = verify(lower_cliffords_to_h2(source))
 
-print(report.status)                            # VERIFIED
+print(step.status)                              # VERIFIED
 print(Machine(num_qubits=1).single_shot(step))  # [1]
 ```
 
 The frontend and passes check IR structure, types, and linearity automatically.
-`verify(step)` checks that the pass preserved the program’s behavior under its
-declared encoding. Inspect `report.rules` for each rewrite’s verdict and the
-backends that checked it. A pass can be `VERIFIED`, `REFUTED`, or `UNSUPPORTED`.
-For `VERIFIED_MODULO_CLASSICAL_OBLIGATIONS`, the report lists the conditions
-that remain, such as the bit a decoder must return for each reachable outcome.
+`verify(step)` checks that every pass behind `step` preserved the program’s
+behavior under its declared encoding, and returns a `CheckedCompilation`: a
+result you compile further or run like any other, with one report per step in
+`step.reports`. Inspect `step.report.rules` for each rewrite of the last step,
+its verdict and the backends that checked it. A step can be `VERIFIED` or
+`UNSUPPORTED`, and `step.status` is the weakest along the chain; a `REFUTED`
+step raises `VerificationError`, whose `report` says why. For
+`VERIFIED_MODULO_CLASSICAL_OBLIGATIONS`, `step.obligations` lists the conditions
+that remain, such as the parity a decoder must return. Compiling from a checked
+result and verifying again checks only the new steps.
 
 Verdicts are cached by rule ID, backend, and version under `$XDG_CACHE_HOME/qstack`
 (default `~/.cache/qstack`). Use `verify(step, cache=False)` to run the checks afresh.
@@ -81,11 +85,11 @@ source and target patterns, and see where else the pass used it. With Graphviz
 ```python
 from qstack.verification import generate_docket
 
-generate_docket(step, report=report)
+generate_docket(step)
 ```
 
 To keep the IR, witness, and verdicts for later, use `step.save("step.json")`
-and `report.save("report.json")`. Recreate the same view with
+and `step.report.save("report.json")`. Recreate the same view with
 `python -m qstack.verification.viewer step.json --report report.json`.
 
 ## Examples and design
@@ -93,6 +97,7 @@ and `report.save("report.json")`. Recreate the same view with
 - Prepare a Bell pair, view its dataflow, and sample measurement outcomes. [Bell notebook](examples/0.bell.ipynb)
 - Follow one program through several compiler passes. [Compilation notebook](examples/5.compile.ipynb)
 - Verify an encoding and inspect its decoder obligations. [Repetition-code notebook](examples/rep3_demo.ipynb)
+- Encode a Bell pair in an unrotated surface code, prepared by measuring its X checks, and execute its Atom IR. [Surface-code notebook](examples/8.surface-code.ipynb)
 - Explore the language, IR, and verification model. [QSTACKQASM](docs/QSTACKQASM-design.md) · [IR design](docs/DESIGN.md) · [Pass verification](docs/verification-design.md)
 
 ## Development

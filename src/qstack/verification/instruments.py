@@ -4,30 +4,31 @@ from __future__ import annotations
 
 from dataclasses import replace
 from itertools import product
-from typing import Iterator
 
 from xdsl.context import Context
 from xdsl.dialects.builtin import DictionaryAttr, ModuleOp, SymbolRefAttr
 from xdsl.parser import Parser
 
-from qstack.dialect.core import DecoderOp, SelectorOp
+from qstack.dialect.core import DecoderOp, QubitType, SelectorOp
+from qstack.dialect.qec import EncodeOp
 from qstack.encoding import Encoding
 from qstack.verification.model import (
+    Case,
     CaseTag,
     Circuit,
-    Correction,
+    DecoderPremise,
     DecoderUse,
+    Encode,
     Gate,
     Instrument,
     InstrumentRule,
     Measurement,
     Pattern,
-    Preparation,
     Rule,
     Selection,
     ValueRef,
 )
-from qstack.verification.patterns import QUBIT, extract_pattern, pattern_circuit
+from qstack.verification.patterns import QUBIT, definition_pattern, extract_pattern, pattern_circuit
 from qstack.verification.witness_check import _callback_sources, _declarations, _kernels
 
 
@@ -49,59 +50,107 @@ def _single_operation(pattern: Pattern, name: str, inputs: tuple[str, ...], resu
     )
 
 
-def _prepared_state(pattern: Pattern) -> Preparation | None:
-    """The state a pattern of one preparation gives its outputs, or ``None`` if it is not one."""
+def _prepares(pattern: Pattern) -> bool:
+    """Whether a pattern is one ``alloc`` or one derived preparation, returning all its fresh qubits in order."""
     if len(pattern.operations) != 1 or pattern.inputs:
-        return None
+        return False
     op = pattern.operations[0]
     count = len(op.result_types)
+    return (
+        not op.hosts
+        and not op.operands
+        and count > 0
+        and all(typ == QUBIT for typ in op.result_types)
+        and pattern.outputs == tuple(ValueRef("result", 0, slot) for slot in range(count))
+        and (op.name == "qstack.alloc" or definition_pattern(op, ()) is not None)
+    )
+
+
+def _encode(pattern: Pattern) -> Encode | None:
+    """The map a pattern of one ``qec.encode`` applies to its inputs, or ``None`` if it is not one."""
+    if len(pattern.operations) != 1:
+        return None
+    op = pattern.operations[0]
+    count = len(pattern.inputs)
+    if op.name != EncodeOp.name or op.hosts or not count:
+        return None
+    properties = {name: Parser(Context(), value).parse_attribute() for name, value in op.properties}
+    encode = EncodeOp.create(operands=[], properties=properties, result_types=[QubitType()] * len(op.result_types))
+    encoding = encode.encoding
     if (
-        op.gate is None
-        or op.hosts
-        or op.operands
-        or not count
-        or any(typ != QUBIT for typ in op.result_types)
-        or pattern.outputs != tuple(ValueRef("result", 0, slot) for slot in range(count))
-        or len(op.gate.matrix) != 2**count
-        or any(len(row) != 1 for row in op.gate.matrix)
+        pattern.inputs != (QUBIT,) * count
+        or op.operands != tuple(ValueRef("arg", i) for i in range(count))
+        or op.result_types != (QUBIT,) * (count * encoding.physical_qubits)
+        or pattern.outputs != tuple(ValueRef("result", 0, slot) for slot in range(len(op.result_types)))
     ):
         return None
-    return Preparation(op.name, tuple(range(count)), tuple(row[0] for row in op.gate.matrix))
+    return Encode(op.name, count, encoding)
 
 
-def _case_tags(tags: tuple[CaseTag, ...], cases: DictionaryAttr, width: int, bits: int) -> dict[str, CaseTag]:
-    """Check a rule's case tags against the select they tag, and key them by label.
+def check_case_tags(tags: tuple[CaseTag, ...], selects: list[tuple[DictionaryAttr, int]]) -> None:
+    """Check that a rule's case tags are well formed for the selects of its target pattern.
 
-    A tag names a case of the select.  Its error names one of the select's
-    ``width`` case arguments, and its outcomes name distinct bits among the
-    select's ``bits``, each with the value 0 or 1.
+    ``selects`` gives each select's case map and bit count, in pattern order.
+    A tag names one of the selects and one of its cases; its outcomes name
+    distinct bits of that select, each 0 or 1.  No value of a select's bits
+    may agree with two of its tags.  Whether the tags cover every value is
+    not checked here: a backend declines a reachable value that no tag claims.
     """
-    result: dict[str, CaseTag] = {}
+    by_select: dict[int, list[CaseTag]] = {}
     for tag in tags:
-        if tag.label not in cases.data or tag.label in result:
-            raise ValueError(f"case tag {tag.label!r} does not name one case of the select")
-        if tag.fixes is not None and (not 0 <= tag.fixes[0] < width or tag.fixes[1] not in ("X", "Y", "Z")):
-            raise ValueError(f"select case {tag.label!r} fixes an error the select cannot have")
+        if not 0 <= tag.select < len(selects):
+            raise ValueError(f"case tag names select {tag.select}, but the rule has {len(selects)}")
+        cases, bits = selects[tag.select]
+        if tag.label not in cases.data:
+            raise ValueError(f"case tag {tag.label!r} does not name a case of select {tag.select}")
         positions = [bit for bit, _ in tag.outcomes]
         if len(set(positions)) != len(positions) or any(
             not 0 <= bit < bits or value not in (0, 1) for bit, value in tag.outcomes
         ):
-            raise ValueError(f"select case {tag.label!r} assumes outcomes the select cannot have")
-        result[tag.label] = tag
-    return result
+            raise ValueError(f"case tag {tag.label!r} assumes outcomes select {tag.select} cannot have")
+        for other in by_select.setdefault(tag.select, []):
+            if _overlap(tag.outcomes, other.outcomes):
+                raise ValueError(
+                    f"cases {other.label!r} and {tag.label!r} of select {tag.select} claim the same value"
+                )
+        by_select[tag.select].append(tag)
+
+
+def _overlap(first: tuple[tuple[int, int], ...], second: tuple[tuple[int, int], ...]) -> bool:
+    """Whether some value of the bits agrees with both sets of outcomes."""
+    values = dict(first)
+    return all(values.get(bit, value) == value for bit, value in second)
+
+
+def check_decoder_premise(premise: DecoderPremise, bits: int) -> None:
+    """Check that a decoder premise is made of signed Z-type words over the decoder's bits."""
+    for word in (premise.logical_z, *premise.stabilizers):
+        if len(word) != bits + 1 or word[0] not in "+-" or set(word[1:]) - set("IZ"):
+            raise ValueError(f"decoder premise {word!r} is not a signed Z-type word over {bits} bits")
 
 
 class _Projector:
-    def __init__(self, source: ModuleOp, target: ModuleOp, width: int, kind: str, case_tags: tuple[CaseTag, ...]):
+    def __init__(
+        self,
+        source: ModuleOp,
+        target: ModuleOp,
+        width: int,
+        kind: str,
+        tags: tuple[CaseTag, ...] = (),
+        premise: DecoderPremise | None = None,
+    ):
         self.kind = kind
         self.width = width
-        self.case_tags = case_tags
+        self.tags = tags
+        self.premise = premise
         self.depth = 0
-        self.operations: list[Gate | Preparation | Measurement | Selection] = []
+        self.operations: list[Gate | Measurement | Selection] = []
         self.measurements = 0
         self.decoder: DecoderUse | None = None
         self.helpers: dict[str, None] = {}
         self.active_calls: set[str] = set()
+        # The selects of the rule's target pattern, in order: each one's case map and bit count.
+        self.selects: list[tuple[DictionaryAttr, int]] = []
         self.kernels = _kernels(target)
         self.introduced = self.kernels.keys() - _kernels(source).keys()
         previous = _declarations(source)
@@ -117,30 +166,64 @@ class _Projector:
         body = tuple(block.ops)
         return extract_pattern(body[:-1], block.args, body[-1].operands, self.hosts)
 
+    def select(self, properties: dict[str, str], operands: tuple[int, ...]) -> tuple[int, ...]:
+        """Keep a select a pass introduced, with each case's circuit, for a backend to expand.
+
+        Only the selects of the rule's own target pattern can be tagged; one
+        in a helper gets no tags, so every backend declines it.
+        """
+        callback = self.callbacks.get(properties["callee"])
+        if not isinstance(callback, SelectorOp):
+            raise ValueError(f"{self.kind} requires a fresh selector")
+        outcomes, wires = operands[: callback.input_count], operands[callback.input_count :]
+        case_map = Parser(Context(), properties["cases"]).parse_attribute()
+        assert isinstance(case_map, DictionaryAttr)
+        index = None
+        if not self.depth:
+            index = len(self.selects)
+            self.selects.append((case_map, len(outcomes)))
+        cases = []
+        for label, reference in case_map.data.items():
+            assert isinstance(reference, SymbolRefAttr)
+            name = reference.root_reference.data
+            case = self.helper_pattern(name)
+            try:
+                circuit = pattern_circuit(case)
+            except ValueError as exc:
+                raise UnsupportedInstrument(f"case @{name} is not gate-only: {exc}") from exc
+            if circuit.width != len(wires):
+                raise ValueError(f"case @{name} has the wrong wire count")
+            self.helpers[name] = None
+            claims = tuple(tag.outcomes for tag in self.tags if tag.select == index and tag.label == label)
+            cases.append(Case(label, name, circuit, claims))
+        self.operations.append(Selection(callback.sym_name.data, outcomes, wires, tuple(cases)))
+        return wires
+
     def emit(self, pattern: Pattern, arguments: tuple[int, ...]) -> tuple[int, ...]:
         values = {ValueRef("arg", i): item for i, item in enumerate(arguments)}
+        types = {ValueRef("arg", i): typ for i, typ in enumerate(pattern.inputs)}
         for index, op in enumerate(pattern.operations):
             operands = tuple(values.pop(ref) for ref in op.operands)
             properties = dict(op.properties)
-            if op.gate is not None and not op.hosts and not op.operands and self.kind in ("fixup", "preparation"):
-                # A preparation: fresh wires in the state its single-column matrix gives.
-                results = tuple(range(self.width, self.width + len(op.result_types)))
-                state = tuple(row[0] for row in op.gate.matrix)
-                if any(len(row) != 1 for row in op.gate.matrix) or len(state) != 2 ** len(results):
-                    raise ValueError(f"{op.name} does not prepare a state of its result width")
-                self.width += len(results)
-                self.operations.append(Preparation(op.gate.name, results, state))
+            for slot, typ in enumerate(op.result_types):
+                types[ValueRef("result", index, slot)] = typ
+            definition = None
+            if op.gate is None and not op.hosts and self.kind in ("preparation", "fixup"):
+                definition = definition_pattern(op, tuple(types[ref] for ref in op.operands))
+            if definition is not None:
+                # A derived operation, such as a magic state, stands for its definition.
+                results = self.emit(definition, operands)
             elif op.gate is not None and not op.hosts and op.operands:
                 self.operations.append(replace(op.gate, wires=operands))
                 results = operands
-            elif op.name == "qstack.alloc" and self.kind in ("allocation", "preparation", "fixup"):
+            elif op.name == "qstack.alloc" and self.kind in ("preparation", "encoder", "fixup"):
                 results = (self.width,)
                 self.width += 1
-            elif op.name == "qstack.measure" and self.kind in ("measurement", "fixup"):
+            elif op.name == "qstack.measure" and self.kind in ("measurement", "preparation", "fixup"):
                 self.operations.append(Measurement(operands[0]))
                 results = (self.measurements,)
                 self.measurements += 1
-            elif op.name == "qstack.call" and self.kind == "fixup":
+            elif op.name == "qstack.call" and self.kind in ("preparation", "fixup"):
                 callee = Parser(Context(), properties["callee"]).parse_attribute()
                 assert isinstance(callee, SymbolRefAttr)
                 name = callee.root_reference.data
@@ -159,33 +242,10 @@ class _Projector:
                 callback = self.callbacks.get(properties["callee"])
                 if not isinstance(callback, DecoderOp) or self.decoder is not None:
                     raise ValueError("measurement requires one fresh decoder")
-                self.decoder = DecoderUse(callback.sym_name.data, operands)
+                self.decoder = DecoderUse(callback.sym_name.data, operands, self.premise)
                 results = (-1,)
-            elif op.name == "qstack.select" and self.kind == "fixup":
-                if self.depth:
-                    raise UnsupportedInstrument("a fixup's select must be in its rule's target pattern")
-                callback = self.callbacks.get(properties["callee"])
-                if not isinstance(callback, SelectorOp):
-                    raise ValueError("fixup requires a fresh selector")
-                outcomes, wires = operands[: callback.input_count], operands[callback.input_count :]
-                case_map = Parser(Context(), properties["cases"]).parse_attribute()
-                assert isinstance(case_map, DictionaryAttr)
-                tags = _case_tags(self.case_tags, case_map, len(wires), len(outcomes))
-                cases = {}
-                for label, reference in case_map.data.items():
-                    assert isinstance(reference, SymbolRefAttr)
-                    name = reference.root_reference.data
-                    case = self.helper_pattern(name)
-                    try:
-                        circuit = pattern_circuit(case)
-                    except ValueError as exc:
-                        raise UnsupportedInstrument(f"correction @{name} is not gate-only: {exc}") from exc
-                    if circuit.width != len(wires):
-                        raise ValueError(f"correction @{name} has the wrong wire count")
-                    tag = tags.get(label, CaseTag(label))
-                    cases[label] = Correction(name, circuit, tag.fixes, tag.outcomes)
-                self.operations.append(Selection(callback.sym_name.data, outcomes, wires, cases))
-                results = wires
+            elif op.name == "qstack.select" and self.kind in ("preparation", "fixup"):
+                results = self.select(properties, operands)
             else:
                 raise UnsupportedInstrument(f"{self.kind} instrument cannot project {op.name}")
             for slot, value in enumerate(results):
@@ -198,24 +258,36 @@ class _Projector:
 
 
 def project_instrument(rule: Rule, source: ModuleOp, target: ModuleOp, encoding: Encoding) -> InstrumentRule:
-    """Normalize a local quantum obligation and take helper bodies from the target IR."""
+    """Normalize a local quantum obligation and take helper bodies from the target IR.
+
+    The selects a preparation or a fixup introduces are kept, each case with
+    its circuit and the values its tags claim, for a backend to expand.  The
+    tags and a measurement's decoder premise must be well formed, or the rule
+    is refuted.
+    """
     width = encoding.physical_qubits
     bit = "!qstack.bit"
-    logical: Circuit | Preparation | None = None
-    if rule.kind == "allocation":
-        if encoding.is_identity or not _single_operation(rule.source, "qstack.alloc", (), (QUBIT,)):
-            raise ValueError("allocation must replace a single logical allocation under an encoding")
-        inputs, output_count = 0, width
-    elif rule.kind == "measurement":
+    logical: Circuit | Instrument | Encode | None = None
+    if rule.kind == "measurement":
         if encoding.is_identity or not _single_operation(rule.source, "qstack.measure", (QUBIT,), (bit,)):
             raise ValueError("measurement must replace one logical measurement under an encoding")
         inputs, output_count = width, 1
     elif rule.kind == "preparation":
-        # The target prepares the source's state on fresh qubits, with nothing encoded.
-        logical = _prepared_state(rule.source)
+        # The target prepares, in the code, the state the source's definition prepares from |0...0>.
+        if not _prepares(rule.source):
+            raise ValueError("preparation must replace one alloc or one derived preparation")
+        prepared = _Projector(source, target, 0, "preparation")
+        logical_outputs = prepared.emit(rule.source, ())
+        if any(not isinstance(op, Gate) for op in prepared.operations):
+            raise UnsupportedInstrument("a preparation's definition measures or selects")
+        logical = Instrument(prepared.width, tuple(prepared.operations), logical_outputs)
+        inputs, output_count = 0, width * len(logical_outputs)
+    elif rule.kind == "encoder":
+        # The target encodes its unencoded inputs on fresh qubits, with nothing measured.
+        logical = _encode(rule.source)
         if not encoding.is_identity or logical is None:
-            raise ValueError("preparation must replace one preparation under the identity encoding")
-        inputs, output_count = 0, len(logical.wires)
+            raise ValueError("an encoder must replace one qec.encode under the identity encoding")
+        inputs, output_count = logical.inputs, logical.inputs * logical.encoding.physical_qubits
     else:
         # A gate-only source; an empty one is a claim against the identity.
         logical = pattern_circuit(rule.source)
@@ -225,14 +297,19 @@ def project_instrument(rule: Rule, source: ModuleOp, target: ModuleOp, encoding:
 
     if rule.callee is not None or rule.target.inputs != (QUBIT,) * inputs:
         raise ValueError(f"{rule.kind} has the wrong target input boundary")
-    if rule.case_tags and rule.kind != "fixup":
-        raise ValueError("only a fixup tags the cases of a select")
-    projector = _Projector(source, target, inputs, rule.kind, rule.case_tags)
+    if rule.case_tags and rule.kind not in ("preparation", "fixup"):
+        raise ValueError("only a preparation or a fixup tags the cases of a select")
+    if rule.decoder_premise is not None and rule.kind != "measurement":
+        raise ValueError("only a measurement states a premise for its decoder")
+    projector = _Projector(source, target, inputs, rule.kind, rule.case_tags, rule.decoder_premise)
     outputs = projector.emit(rule.target, tuple(range(inputs)))
+    check_case_tags(rule.case_tags, projector.selects)
     if len(outputs) != output_count:
         raise ValueError(f"{rule.kind} has the wrong target output boundary")
-    if rule.kind == "allocation" and projector.width != width:
-        raise ValueError("allocation must prepare exactly one encoded bundle")
+    if rule.kind == "preparation":
+        measured = {op.wire for op in projector.operations if isinstance(op, Measurement)}
+        if set(outputs) | measured != set(range(projector.width)):
+            raise ValueError("a preparation must return or measure every wire it allocates")
     if rule.kind == "measurement":
         decoder = projector.decoder
         if (
@@ -242,7 +319,11 @@ def project_instrument(rule: Rule, source: ModuleOp, target: ModuleOp, encoding:
             or len(decoder.outcomes) != width
         ):
             raise ValueError("measurement must decode all physical results into one bit")
+        if decoder.premise is not None:
+            check_decoder_premise(decoder.premise, len(decoder.outcomes))
         outputs = ()
+    if rule.kind == "encoder" and projector.width != output_count:
+        raise ValueError("an encoder must return every wire it allocates")
     if rule.kind == "fixup" and not any(isinstance(op, Selection) for op in projector.operations):
         raise ValueError("fixup requires a selector")
     instrument = Instrument(projector.width, tuple(projector.operations), outputs)
@@ -260,136 +341,29 @@ def project_instrument(rule: Rule, source: ModuleOp, target: ModuleOp, encoding:
 _MAX_ENUMERATED_BITS = 12
 
 
-def _branches(selection: Selection) -> Iterator[tuple[int, ...]]:
-    """Every value of the select's bits, in order."""
-    if len(selection.outcomes) > _MAX_ENUMERATED_BITS:
-        raise UnsupportedInstrument(
-            f"a select on {len(selection.outcomes)} bits has too many values to list; give it a default case"
-        )
-    return product((0, 1), repeat=len(selection.outcomes))
-
-
-def noiseless_claims(selection: Selection, branch: tuple[int, ...]) -> tuple[str, ...]:
-    """The cases whose outcome tags claim ``branch``, with no error assumed."""
-    return tuple(
-        label
-        for label, case in selection.cases.items()
-        if case.fixes is None and case.outcomes and all(branch[bit] == value for bit, value in case.outcomes)
-    )
-
-
-def default_branches(selection: Selection) -> tuple[tuple[int, ...], ...] | None:
-    """The branches a default case covers, or ``None`` for all of them.
-
-    A default covers the branches no other case claims.  An error-tagged case
-    claims no noiseless branch, so with no outcome tags a default covers them
-    all, which needs no list.
-    """
-    if not any(case.fixes is None and case.outcomes for case in selection.cases.values()):
-        return None
-    return tuple(branch for branch in _branches(selection) if not noiseless_claims(selection, branch))
-
-
-def uncovered_branch(selection: Selection) -> tuple[int, ...] | None:
-    """A value of the select's bits that no case claims without noise, if there is one.
-
-    Coverage is read from the tags alone: a default covers whatever is left,
-    and without one, the outcome tags must cover every value.
-    """
-    if any(case.is_default for case in selection.cases.values()):
-        return None
-    return next((branch for branch in _branches(selection) if not noiseless_claims(selection, branch)), None)
-
-
 def selector_table(selection: Selection) -> dict[str, str] | None:
-    """What the selector must return, read off the case tags, or ``None`` when tags cannot say yet.
+    """What the selector must return, read off the case tags, or ``None`` when tags cannot say.
 
-    On each value of its bits, the selector must return the case whose tag
-    claims that branch, or the default when no tag does.  A value two cases
-    claim gets no row.  Error tags are about errors, which the selector never
-    sees; their claims need the syndrome each error produces, so a select
-    with an error-tagged case gets no table.
+    On each value of its bits a tag claims, the selector must return that
+    tag's case.  Values no tag claims get no row: the backends that checked
+    the rule found them unreachable.  A tag that leaves more than
+    ``_MAX_ENUMERATED_BITS`` bits open gives too many rows to list, so the
+    select gets no table.
     """
-    if any(case.fixes is not None for case in selection.cases.values()):
-        return None
-    if len(selection.outcomes) > _MAX_ENUMERATED_BITS:
-        return None
-    defaults = tuple(label for label, case in selection.cases.items() if case.is_default)
-    rows = {}
-    for branch in _branches(selection):
-        claims = noiseless_claims(selection, branch) or defaults
-        if len(claims) == 1:
-            rows["".join(map(str, branch))] = claims[0]
+    bits = len(selection.outcomes)
+    rows: dict[str, str] = {}
+    for case in selection.cases:
+        for claim in case.claims:
+            fixed = dict(claim)
+            if bits - len(fixed) > _MAX_ENUMERATED_BITS:
+                return None
+            open_bits = [bit for bit in range(bits) if bit not in fixed]
+            for values in product((0, 1), repeat=len(open_bits)):
+                value = {**fixed, **dict(zip(open_bits, values))}
+                rows["".join(str(value[bit]) for bit in range(bits))] = case.label
     return rows
 
 
-def _fix_outcomes(
-    operations: tuple[Gate | Preparation | Measurement | Selection, ...],
-    selection: Selection,
-    values: dict[int, int],
-) -> tuple[Gate | Preparation | Measurement | Selection, ...]:
-    """Fix the measurements behind the given select bits to the given values."""
-    fixed = {selection.outcomes[bit]: value for bit, value in values.items()}
-    result = []
-    count = 0
-    for op in operations:
-        if isinstance(op, Measurement):
-            if count in fixed:
-                op = replace(op, outcome=fixed[count])
-            count += 1
-        result.append(op)
-    return tuple(result)
-
-
-_PAULI_MATRICES = {
-    "X": (((0.0, 0.0), (1.0, 0.0)), ((1.0, 0.0), (0.0, 0.0))),
-    "Y": (((0.0, 0.0), (0.0, -1.0)), ((0.0, 1.0), (0.0, 0.0))),
-    "Z": (((1.0, 0.0), (0.0, 0.0)), ((0.0, 0.0), (-1.0, 0.0))),
-}
-
-
-def _error(pauli: str, wire: int) -> Gate:
-    """Return the Pauli error a tagged case claims to fix, as a gate on ``wire``."""
-    return Gate(f"qstack.error_{pauli.lower()}", (wire,), (), _PAULI_MATRICES[pauli])
-
-
-def case_instruments(
-    rule: InstrumentRule,
-) -> tuple[Selection, tuple[tuple[str, tuple[InstrumentRule, ...]], ...]]:
-    """Inline each case of a fixup's select under its tag, giving select-free instruments.
-
-    The selector is opaque, so each case is checked on its own, under what its
-    tag assumes about its branch.  An error tag puts that error on its wire
-    immediately before the case.  An outcome tag fixes the measurements behind
-    the select bits it names.  A default covers the branches no other case
-    claims: all of them, as one instrument, when no case has outcome tags, and
-    otherwise one instrument per unclaimed value of the select's bits, which
-    may be none.  A backend checks each instrument on its own and never sees a
-    select.
-    """
-    positions = [index for index, op in enumerate(rule.target.operations) if isinstance(op, Selection)]
-    if len(positions) != 1:
-        raise UnsupportedInstrument("a fixup must select exactly once; give each select its own claim")
-    (position,) = positions
-    selection = rule.target.operations[position]
-    assert isinstance(selection, Selection)
-    before, after = rule.target.operations[:position], rule.target.operations[position + 1 :]
-    defaults = None
-    result = []
-    for label, case in sorted(selection.cases.items()):
-        if case.is_default:
-            if defaults is None:
-                defaults = default_branches(selection)
-            fixings = [{}] if defaults is None else [dict(enumerate(branch)) for branch in defaults]
-        else:
-            fixings = [dict(case.outcomes)]
-        inlined = [] if case.fixes is None else [_error(case.fixes[1], selection.wires[case.fixes[0]])]
-        inlined.extend(
-            replace(gate, wires=tuple(selection.wires[wire] for wire in gate.wires)) for gate in case.circuit.gates
-        )
-        instruments = []
-        for fixing in fixings:
-            operations = (*_fix_outcomes(before, selection, fixing), *inlined, *after)
-            instruments.append(replace(rule, target=replace(rule.target, operations=operations)))
-        result.append((label, tuple(instruments)))
-    return selection, tuple(result)
+def selections(rule: InstrumentRule) -> tuple[Selection, ...]:
+    """The selects of a projected rule, in order."""
+    return tuple(op for op in rule.target.operations if isinstance(op, Selection))

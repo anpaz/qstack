@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from xdsl.dialects.builtin import ArrayAttr, ModuleOp, StringAttr, SymbolRefAttr
-from xdsl.ir import Operation, SSAValue
+from xdsl.ir import Block, Operation, SSAValue
 
 from qstack.callbacks import resolve_callback
 from qstack.dialect.core import (
@@ -20,13 +20,14 @@ from qstack.dialect.core import (
     DecoderOp,
     KernelOp,
     MeasureOp,
-    PreparationOp,
+    DerivedOp,
     QubitType,
     ReturnOp,
     SelectOp,
     SelectorOp,
     UnitaryGateOp,
 )
+from qstack.dialect.qec import EncodeOp
 
 PASS_HISTORY_ATTR = "qstack.pass_history"
 
@@ -66,18 +67,29 @@ def _linear_values(kernel: KernelOp) -> Iterable[SSAValue]:
         yield from op.results
 
 
+def _check_definition(op: Operation) -> None:
+    """A derived operation has one meaning, its definition, which must give its result types."""
+    if isinstance(op, UnitaryGateOp):
+        raise LinearityError(f"{op.name} has both a unitary and a definition")
+    try:
+        placeholders = Block(arg_types=[operand.type for operand in op.operands]).args
+        _, outputs = op.definition(placeholders)
+    except ValueError as exc:
+        raise LinearityError(f"{op.name} has no valid definition: {exc}") from exc
+    if [value.type for value in outputs] != [value.type for value in op.results]:
+        raise LinearityError(f"the definition of {op.name} does not give its result types")
+
+
 def _check_kernel_body_ops(kernel: KernelOp) -> None:
     block = kernel.body.blocks[0]
-    allowed = (UnitaryGateOp, PreparationOp, AllocOp, MeasureOp, DecodeOp, SelectOp, CallOp, ReturnOp)
+    allowed = (UnitaryGateOp, DerivedOp, EncodeOp, AllocOp, MeasureOp, DecodeOp, SelectOp, CallOp, ReturnOp)
     for op in block.ops:
         if not isinstance(op, allowed):
             raise LinearityError(f"kernel @{kernel.sym_name.data} contains forbidden operation {op.name}")
         if op.regions:
             raise LinearityError(f"kernel @{kernel.sym_name.data} contains nested region operation {op.name}")
-        if isinstance(op, PreparationOp) and (
-            op.operands or not op.results or any(not isinstance(value.type, QubitType) for value in op.results)
-        ):
-            raise LinearityError(f"preparation {op.name} must take no operands and return fresh qubits")
+        if isinstance(op, DerivedOp):
+            _check_definition(op)
         if isinstance(op, MeasureOp) and not isinstance(op.qubit.type, QubitType):
             raise LinearityError("qstack.measure operand is not a qubit")
         if isinstance(op, (DecodeOp, SelectOp)) and any(

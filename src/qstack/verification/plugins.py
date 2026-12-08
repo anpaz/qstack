@@ -19,12 +19,23 @@ _GATE_ONLY = ("gate",)
 
 @dataclass(frozen=True)
 class CallbackObligation:
+    """What a new callback must do, for a classical verifier to check.
+
+    A selector's is a table, ``outcomes``, from a value of its bits to the
+    case it must return.  A decoder's is its measurement rule's premise about
+    logical Z: on every word of bits whose parity under each of
+    ``stabilizers`` is even, or odd if its sign is ``-``, it returns the
+    parity of the bits under ``logical_z``, flipped by a ``-`` sign.
+    """
+
     kind: Literal["decoder", "selector"]
     symbol: str
     source: str
     implementation: str
-    outcomes: dict[str, int | str]
+    outcomes: dict[str, int | str] = field(default_factory=dict)
     preserves_context: bool = True
+    logical_z: str | None = None
+    stabilizers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -72,7 +83,10 @@ class RuleResult:
         if (attempts := data.get("attempts")) is not None:
             data["attempts"] = tuple(BackendAttempt(**item) for item in attempts)
         data["cases"] = tuple(CaseResult(**item) for item in data.get("cases", ()))
-        data["obligations"] = tuple(CallbackObligation(**item) for item in data.get("obligations", ()))
+        data["obligations"] = tuple(
+            CallbackObligation(**{**item, "stabilizers": tuple(item.get("stabilizers", ()))})
+            for item in data.get("obligations", ())
+        )
         data["covered_kernels"] = tuple(data.get("covered_kernels", ()))
         return cls(**data)
 
@@ -170,21 +184,39 @@ class ExternalRuleBackend:
             for obligation in verdict.get("obligations", ()):
                 symbol = obligation["symbol"]
                 identity = resolve_callback(symbol)
-                outcomes = obligation["outcomes"]
+                outcomes = obligation.get("outcomes", {})
                 kind = obligation["kind"]
                 if kind not in ("decoder", "selector") or not isinstance(outcomes, dict):
                     raise ValueError("invalid callback obligation")
-                obligations.append(CallbackObligation(kind, symbol, identity.source, identity.implementation, outcomes))
+                obligations.append(
+                    CallbackObligation(
+                        kind,
+                        symbol,
+                        identity.source,
+                        identity.implementation,
+                        outcomes,
+                        logical_z=obligation.get("logical_z"),
+                        stabilizers=tuple(obligation.get("stabilizers", ())),
+                    )
+                )
             cases = tuple(CaseResult(**case) for case in verdict.get("cases", ()))
             if any(case.status not in ("VERIFIED", "REFUTED", "UNSUPPORTED") for case in cases):
-                raise ValueError("invalid correction case verdict")
+                raise ValueError("invalid case verdict")
             covered = tuple(verdict.get("covered_kernels", ()))
             if any(not isinstance(name, str) for name in covered):
                 raise ValueError("invalid checked kernel name")
             json.dumps(verdict, allow_nan=False)
             return RuleResult(
-                rule.id, self.name, status, detail, raw_result, backend_version, configuration,
-                obligations=tuple(obligations), cases=cases, covered_kernels=covered,
+                rule.id,
+                self.name,
+                status,
+                detail,
+                raw_result,
+                backend_version,
+                configuration,
+                obligations=tuple(obligations),
+                cases=cases,
+                covered_kernels=covered,
             )
         except Exception as exc:
             return RuleResult(rule.id, self.name, "UNSUPPORTED", f"external verifier failed: {exc}")

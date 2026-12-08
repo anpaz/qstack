@@ -8,9 +8,10 @@ from typing import TYPE_CHECKING, Mapping, Sequence
 from xdsl.dialects.builtin import ModuleOp
 from xdsl.ir import BlockArgument, OpResult, SSAValue
 
-from qstack.dialect.core import CallOp, KernelOp
+from qstack.dialect.core import CallOp, KernelOp, SelectOp
 from qstack.encoding import Encoding
-from qstack.verification.model import Claim, Edge, KernelBoundary, Rule, ValueRef, Witness
+from qstack.verification.model import CaseTag, Claim, Edge, KernelBoundary, Rule, ValueRef, Witness
+from qstack.verification.patterns import canonical_order
 from qstack.verification.rules import rule_id
 from qstack.verification.witness_check import _KernelSide, _pattern_at, _callback_sources, _pattern_sources
 
@@ -35,6 +36,24 @@ def _ref(value: SSAValue, side: _KernelSide) -> ValueRef:
             raise ValueError("replacement references a result from another kernel") from exc
         return ValueRef("result", index, value.index)
     raise TypeError("replacement references an unsupported SSA value")
+
+
+def _canonical_tags(replacement: Replacement, raw) -> tuple[CaseTag, ...]:
+    """Renumber a replacement's tags from its selects' order to their order in the rule's target pattern.
+
+    A pass numbers its selects in the order of its target operations, which
+    is the fragment's block order and so the order of ``raw``.  The rule's
+    pattern is canonical, which may order independent selects differently.
+    """
+    order = canonical_order(raw)
+    positions = [index for index, op in enumerate(replacement.target_operations) if isinstance(op, SelectOp)]
+    ranks = {position: rank for rank, position in enumerate(sorted(positions, key=lambda index: order[index]))}
+    renumbered = []
+    for tag in replacement.case_tags:
+        if not 0 <= tag.select < len(positions):
+            raise ValueError(f"case tag names select {tag.select}, but the replacement has {len(positions)}")
+        renumbered.append(replace(tag, select=ranks[positions[tag.select]]))
+    return tuple(sorted(renumbered, key=lambda tag: (tag.select, tag.label, tag.outcomes)))
 
 
 def witness_from_replacements(
@@ -104,8 +123,9 @@ def witness_from_replacements(
             callee = (
                 source_op.callee.root_reference.data if kind == "inline" and isinstance(source_op, CallOp) else None
             )
-            case_tags = tuple(sorted(replacement.case_tags, key=lambda tag: tag.label))
-            rule = Rule("", old_pattern, new_pattern, kind, callee, case_tags)
+            raw = _pattern_at(provisional, new_side, local_edges, "target", target_hosts, canonical=False)
+            case_tags = _canonical_tags(replacement, raw)
+            rule = Rule("", old_pattern, new_pattern, kind, callee, case_tags, replacement.decoder_premise)
             if rule not in all_rules:
                 all_rules[rule] = replace(rule, id=rule_id(rule, source, target, encoding))
             all_claims.append(replace(provisional, rule=all_rules[rule].id))

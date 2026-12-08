@@ -10,7 +10,7 @@ import numpy as np
 from xdsl.dialects.builtin import FloatAttr, IntegerAttr
 from xdsl.ir import Operation
 
-from qstack.dialect.core import PreparationOp, UnitaryGateOp
+from qstack.dialect.core import UnitaryGateOp
 from qstack.encoding import Encoding
 
 
@@ -46,11 +46,7 @@ class Edge:
 
 @dataclass(frozen=True)
 class Gate:
-    """A gate on ordered circuit wires, including its matrix semantics.
-
-    In a rule pattern, a preparation is recorded the same way: its matrix is
-    its state, a single column, since it maps no qubits to fresh ones.
-    """
+    """A gate on ordered circuit wires, including its matrix semantics."""
 
     name: str
     wires: tuple[int, ...]
@@ -60,7 +56,7 @@ class Gate:
 
     @classmethod
     def from_op(cls, op: Operation, wires: tuple[int, ...]) -> Gate:
-        if not isinstance(op, (UnitaryGateOp, PreparationOp)):
+        if not isinstance(op, UnitaryGateOp):
             raise TypeError(f"{op.name} has no unitary semantics")
         parameters: list[tuple[str, float]] = []
         for name, value in sorted(op.properties.items()):
@@ -68,13 +64,9 @@ class Gate:
                 parameters.append((name, float(value.value.data)))
             elif isinstance(value, IntegerAttr):
                 parameters.append((name, float(value.value.data)))
-            elif not isinstance(op, PreparationOp) or isinstance(op, UnitaryGateOp):
-                # A preparation's other properties say what it prepares; its state carries the semantics.
+            else:
                 raise TypeError(f"unsupported gate parameter {name} on {op.name}")
-        if isinstance(op, UnitaryGateOp):
-            matrix = np.asarray(op.unitary(), dtype=complex)
-        else:
-            matrix = np.asarray(op.state(), dtype=complex).reshape(-1, 1)
+        matrix = np.asarray(op.unitary(), dtype=complex)
         return cls(
             op.name,
             wires,
@@ -159,28 +151,50 @@ class Pattern:
 
 @dataclass(frozen=True)
 class CaseTag:
-    """What one case of a rule's ``select`` assumes about its branch.
+    """Which case of a rule's ``select`` runs on which value of that select's bits.
 
     A tag is something the compiler tells the verifier about one rewrite, so
-    it lives on the rule, never in the IR.  ``fixes`` is ``(qubit, pauli)``:
-    the Pauli error happened on that case argument immediately before the
-    case.  ``outcomes`` pairs bits of the select, by position, with the value
-    each has on the branch.  A case with no tag is a default: it covers the
-    branches no other case claims.  A tag never says what the selector does.
+    it lives on the rule, never in the IR.  ``select`` is the index of the
+    select among the selects of the rule's target pattern, in pattern order.
+    ``outcomes`` pairs bits of that select, by position among its bit
+    operands, with the value each has; the case ``label`` runs on every value
+    of the bits that agrees with them.  A tag never says what the selector
+    does: what the selector must return is read off the tags.
     """
 
+    select: int
     label: str
-    fixes: tuple[int, str] | None = None
-    outcomes: tuple[tuple[int, int], ...] = ()
+    outcomes: tuple[tuple[int, int], ...]
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CaseTag:
-        fixes = data.get("fixes")
         return cls(
+            int(data["select"]),
             str(data["label"]),
-            None if fixes is None else (int(fixes[0]), str(fixes[1])),
-            tuple((int(bit), int(value)) for bit, value in data.get("outcomes", ())),
+            tuple((int(bit), int(value)) for bit, value in data["outcomes"]),
         )
+
+
+@dataclass(frozen=True)
+class DecoderPremise:
+    """What a measurement rule's decoder returns, stated by the pass that introduces it.
+
+    The measurement rule holds on this premise.  Both are signed Z-type words
+    over the decoder's bits, in order.  On every word of bits whose parity
+    under each of ``stabilizers`` is even, or odd if its sign is ``-``, the
+    decoder returns the parity of the bits under ``logical_z``, flipped by a
+    ``-`` sign.  Those are the words the code produces without noise.  The
+    premise is a classical obligation: qstack reports it and never checks the
+    decoder against it.  The measurement rule's check confirms that the
+    parity is the logical result.
+    """
+
+    logical_z: str
+    stabilizers: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> DecoderPremise:
+        return cls(str(data["logical_z"]), tuple(str(word) for word in data.get("stabilizers", ())))
 
 
 RuleKind = Literal[
@@ -188,10 +202,11 @@ RuleKind = Literal[
     "identity_insertion",
     "gate",
     "inline",
-    "allocation",
-    "measurement",
+    "unfold",
     "preparation",
+    "measurement",
     "widening",
+    "encoder",
     "fixup",
     "unsupported",
 ]
@@ -202,8 +217,9 @@ RuleKind = Literal[
 class Rule:
     """A reusable rewrite with the source and target patterns it relates.
 
-    ``case_tags`` tag the cases of the select in the target pattern; only a
-    fixup has them.
+    ``case_tags`` tag the cases of the selects in the target pattern; only a
+    preparation or a fixup has them.  ``decoder_premise`` says what a
+    measurement's decoder returns; only a measurement has one.
     """
 
     id: str
@@ -212,6 +228,7 @@ class Rule:
     kind: RuleKind
     callee: str | None = None
     case_tags: tuple[CaseTag, ...] = ()
+    decoder_premise: DecoderPremise | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Rule:
@@ -222,6 +239,7 @@ class Rule:
             data["kind"],
             None if data.get("callee") is None else str(data["callee"]),
             tuple(CaseTag.from_dict(item) for item in data.get("case_tags", ())),
+            None if data.get("decoder_premise") is None else DecoderPremise.from_dict(data["decoder_premise"]),
         )
 
 
@@ -237,82 +255,93 @@ class CircuitRule:
 
 @dataclass(frozen=True)
 class Measurement:
-    """A Z measurement of ``wire``; with an ``outcome``, only the branch where it gives that value."""
+    """A Z measurement of ``wire``."""
 
     wire: int
-    outcome: int | None = None
 
 
 @dataclass(frozen=True)
-class Preparation:
-    """Fresh ``wires`` prepared in ``state``, a vector in standard wire order."""
+class Encode:
+    """``E`` applied to each of ``inputs`` unencoded wires, one bundle of the code per input.
 
-    name: str
-    wires: tuple[int, ...]
-    state: tuple[tuple[float, float], ...]
-
-
-@dataclass(frozen=True)
-class Correction:
-    """A gate-only case kernel and what its tag assumes about its branch.
-
-    ``fixes`` is the ``(qubit, pauli)`` error the case undoes, and
-    ``outcomes`` the values of select bits on its branch.  A case with
-    neither is a default.
+    ``E`` maps ``|0>`` to the code's logical zero and ``|1>`` to logical X
+    applied to it, up to one global phase.
     """
 
+    name: str
+    inputs: int
+    encoding: Encoding
+
+
+@dataclass(frozen=True)
+class Case:
+    """One case of a select: its kernel's circuit, and the values of the select's bits it is tagged for.
+
+    Each entry of ``claims`` is the outcomes of one tag: the case runs on
+    every value of the bits that agrees with them.  A case with no claims is
+    untagged, and no value runs it.
+    """
+
+    label: str
     kernel: str
     circuit: Circuit
-    fixes: tuple[int, str] | None = None
-    outcomes: tuple[tuple[int, int], ...] = ()
-
-    @property
-    def is_default(self) -> bool:
-        return self.fixes is None and not self.outcomes
+    claims: tuple[tuple[tuple[int, int], ...], ...] = ()
 
 
 @dataclass(frozen=True)
 class Selection:
-    """An introduced select; the core inlines each of its cases before any backend runs."""
+    """A select a pass introduced, as a backend receives it.
+
+    ``outcomes`` are the measurements behind its bits, by their order in the
+    instrument; ``wires`` are the instrument wires its cases act on, in the
+    order of each case circuit's wires.  A backend expands it: on a value of
+    the bits a case is tagged for, it applies that case's circuit, and on a
+    reachable value no case is tagged for, it declines.
+    """
 
     symbol: str
     outcomes: tuple[int, ...]
     wires: tuple[int, ...]
-    cases: dict[str, Correction]
+    cases: tuple[Case, ...]
 
 
 @dataclass(frozen=True)
 class Instrument:
-    """A physical circuit with allocated wires and ordered measurements.
+    """A physical circuit with allocated wires, ordered measurements and selects.
 
-    A projected fixup may contain one :class:`Selection`; what a backend
-    receives contains only gates, preparations and measurements.
+    Wires past the circuit's inputs start in ``|0>``.  Only a preparation or a
+    fixup has selects.
     """
 
     width: int
-    operations: tuple[Gate | Preparation | Measurement | Selection, ...]
+    operations: tuple[Gate | Measurement | Selection, ...]
     outputs: tuple[int, ...]
 
 
 @dataclass(frozen=True)
 class DecoderUse:
+    """The decode in a measurement: its decoder, the measurements it reads, in order, and its premise."""
+
     symbol: str
     outcomes: tuple[int, ...]
+    premise: DecoderPremise | None = None
 
 
 @dataclass(frozen=True)
 class InstrumentRule:
     """A rule whose target allocates, prepares or measures, as a backend receives it.
 
-    ``source`` is the logical circuit of a fixup, and the state a preparation
-    rule's target must prepare on its outputs.
+    ``source`` is the logical circuit of a fixup; for a preparation rule, the
+    logical instrument, with no inputs and no measurements, whose state the
+    target must prepare in the code; and for an encoder rule, the map the
+    target must apply to its inputs.
     """
 
     id: str
-    kind: Literal["allocation", "measurement", "preparation", "fixup"]
+    kind: Literal["preparation", "measurement", "encoder", "fixup"]
     target: Instrument
     encoding: Encoding
-    source: Circuit | Preparation | None = None
+    source: Circuit | Instrument | Encode | None = None
     decoder: DecoderUse | None = None
     helpers: tuple[str, ...] = ()
 
@@ -399,6 +428,10 @@ class Witness:
         # Preserve fingerprints for artifacts with no introduced kernels.
         if not self.introduced_kernels:
             del data["introduced_kernels"]
+        for rule in data["rules"]:
+            # Only a measurement states a premise for its decoder.
+            if rule["decoder_premise"] is None:
+                del rule["decoder_premise"]
         # Keep the v3 artifact format readable by older versions of qstack.
         data["source_width"] = 1
         data["target_width"] = self.encoding.physical_qubits

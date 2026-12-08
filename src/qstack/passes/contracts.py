@@ -8,10 +8,23 @@ from typing import TypeAlias
 from xdsl.ir import Attribute, Operation, SSAValue
 
 from qstack.dialect import QubitType
-from qstack.verification.model import CaseTag, RuleKind
+from qstack.verification.model import CaseTag, DecoderPremise, RuleKind
 
 # An SSA handle whose qstack IR type is ``!qstack.qubit``.
 Qubit: TypeAlias = SSAValue[QubitType]
+
+FIXUP_CASES = ("done", "fixup")
+"""The case labels of a fixup select, indexed by its one bit: ``done`` runs on 0 and ``fixup`` on 1."""
+
+
+def fixup_case(bit: int) -> str:
+    """Return the label of the fixup case that runs when the select's bit is ``bit``."""
+    return FIXUP_CASES[bit]
+
+
+def fixup_tags(select: int) -> tuple[CaseTag, ...]:
+    """Tag the two cases of the fixup select at position ``select``: ``done`` on 0, ``fixup`` on 1."""
+    return tuple(CaseTag(select, label, ((0, bit),)) for bit, label in enumerate(FIXUP_CASES))
 
 
 @dataclass(frozen=True)
@@ -69,10 +82,13 @@ class Replacement:
     An insertion has no source operations. Its boundaries name the same live
     source qubits in order, with target outputs becoming their new representations.
 
-    A target that selects a case may tag the cases in ``case_tags``: for
-    each tagged label, the error it undoes or the select bits it assumes.  A
-    tag describes this one rewrite, so it goes to the witness's rule, never
-    into the IR.  An untagged case is a default.
+    A target that selects may tag the cases of its selects in
+    ``case_tags``: each tag names a select by its position among the target's
+    selects, in the order of ``target_operations``, and says which case runs
+    on which values of that select's bits.  A target that decodes a
+    measurement states what its decoder returns in ``decoder_premise``.  Both
+    describe this one rewrite, so they go to the witness's rule, never into
+    the IR.
 
     ``kind`` names the rule the replacement applies, such as ``gate`` for a
     cancelled ``H;H`` or ``fixup`` for a T injection.  The pass states it
@@ -87,3 +103,4 @@ class Replacement:
     outputs: tuple[tuple[SSAValue, SSAValue | QubitGroup], ...]
     case_tags: tuple[CaseTag, ...] = ()
     kind: RuleKind = field(kw_only=True)
+    decoder_premise: DecoderPremise | None = field(default=None, kw_only=True)
