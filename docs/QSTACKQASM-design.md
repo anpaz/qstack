@@ -10,9 +10,8 @@
 
 QSTACKQASM is qstack's surface language. It borrows OpenQASM 3's syntax, removes its classical computation, and lowers to the IR described in [DESIGN.md](DESIGN.md).
 
-The IR was designed first, and QSTACKQASM keeps the part of OpenQASM 3 that fits it. It is not a subset of OpenQASM 3, and its programs are not meant for OpenQASM 3 toolchains. It differs in three ways:
+The IR was designed first, and QSTACKQASM keeps the part of OpenQASM 3 that fits it. It is not a subset of OpenQASM 3, and its programs are not meant for OpenQASM 3 toolchains. Apart from its header it adds no syntax: a host-language callback that chooses what runs next, a selector, is an OpenQASM `extern` that returns `int` (§3.3). It differs from OpenQASM 3 in two ways:
 
-- **One addition.** `extern selector` declares a host-language callback that chooses what runs next (§3.3). Apart from the header, it is the only new syntax.
 - **One lifted restriction.** OpenQASM 3 declares all qubits globally. QSTACKQASM allows qubit declarations in any block, because a qstack kernel allocates its own qubits.
 - **Some different meanings.** A measured qubit is reset rather than left in its measured state (§4.3), and a bit is read once (§4.2).
 
@@ -27,7 +26,7 @@ QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 
 // Host-language selector: 1 to retry, 0 when done.
-extern selector repeat_until_one(bit) -> int;
+extern repeat_until_one(bit) -> int;
 
 def prepare_one(qubit q) {
   qubit a;
@@ -51,7 +50,7 @@ measure q -> c;
 
 ## 3. The language
 
-A program is a header, then includes, then declarations (`extern`, `extern selector`, `def`), then the top-level statements.
+A program is a header, then includes, then declarations (`extern`, `def`), then the top-level statements. An `extern` declares a callback with no body, registered with the runtime by name; its return type gives its kind: `-> bit` declares a decoder (§3.2) and `-> int` a selector (§3.3).
 
 ### 3.1 Includes and gates
 
@@ -59,18 +58,18 @@ Each instruction set has an include file, such as `qstack/cliffords.inc`, that d
 
 A gate is applied without parentheses around its qubits: `h q;`, `cx q, a[0];`, `skew(0.8) q;`. Gate parameters are numeric literals.
 
-### 3.2 `extern`: decoders
+### 3.2 `extern ... -> bit`: decoders
 
-`extern majority(bit, bit, bit) -> bit;` declares a decoder: a callback with no body, registered with the runtime by name. It takes bits and returns one bit. It is called with OpenQASM's syntax, and lowers to `qstack.decode`:
+`extern majority(bit, bit, bit) -> bit;` declares a decoder, which takes bits and returns one bit. It is called with OpenQASM's syntax, and lowers to `qstack.decode`:
 
 ```qasm
 bit b = majority(m0, m1, m2);
 b = majority(m0, m1, m2);
 ```
 
-### 3.3 `extern selector`: choosing what runs next
+### 3.3 `extern ... -> int`: selectors choose what runs next
 
-`extern selector fix(bit, bit) -> int;` declares a selector: a callback that takes bits and returns a case label. Every selector is declared `-> int`, and a `switch` calls it.
+`extern fix(bit, bit) -> int;` declares a selector: a callback that takes bits and returns a case label. A selector is called only in the head of a `switch`, and a decoder only in an assignment.
 
 At runtime a selector returns its label as a string. `case 2` matches the label `"2"`. A label that matches no case is a runtime error.
 

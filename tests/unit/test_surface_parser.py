@@ -8,7 +8,7 @@ PREPARE_ONE = """
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 
-extern selector repeat_until_one(bit) -> int;
+extern repeat_until_one(bit) -> int;
 
 def prepare_one(qubit q) {
   qubit[1] ancilla;
@@ -34,7 +34,7 @@ def test_prepare_one_parses() -> None:
     assert tree is not None
     # Sanity: the tree contains the declarations we expect.
     rendered = tree.pretty()
-    assert "selector_decl" in rendered
+    assert "extern_decl" in rendered
     assert "def_decl" in rendered
     assert "switch_stmt" in rendered
     assert "case_arm" in rendered
@@ -87,7 +87,7 @@ def test_new_statements_parse(snippet: str) -> None:
 
 
 def test_a_case_label_takes_no_colon() -> None:
-    head = "QSTACKQASM 0.1;\nextern selector s(bit) -> int;\nbit m;\n"
+    head = "QSTACKQASM 0.1;\nextern s(bit) -> int;\nbit m;\n"
     parse(head + "switch (s(m)) { case 0 { } }\n")
     with pytest.raises(Exception):
         parse(head + "switch (s(m)) { case 0: { } }\n")

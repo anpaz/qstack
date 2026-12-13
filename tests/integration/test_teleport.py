@@ -19,7 +19,7 @@ def _teleport_program(prep_gate: str) -> str:
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 
-extern selector teleport_fix(bit, bit) -> int;
+extern teleport_fix(bit, bit) -> int;
 
 def teleport(qubit target) {{
   qubit[1] shared;
@@ -76,7 +76,7 @@ def test_teleport_returns_both_qubit_parameters() -> None:
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 
-extern selector teleport_fix(bit, bit) -> int;
+extern teleport_fix(bit, bit) -> int;
 
 def teleport(qubit source, qubit target) {
   qubit[1] shared;
@@ -106,20 +106,12 @@ measure q[1] -> c[0];
 measure q[0] -> c[1];
 """
     module = lower(parse(source))
-    teleport = next(
-        op
-        for op in module.body.ops
-        if getattr(op, "sym_name", None) and op.sym_name.data == "teleport"
-    )
+    teleport = next(op for op in module.body.ops if getattr(op, "sym_name", None) and op.sym_name.data == "teleport")
     assert len(teleport.input_types) == 2
     assert len(teleport.declared_result_types) == 2
     validate_module(module)
 
-    hist = dict(
-        Machine(num_qubits=8, registry=_registry())
-        .eval(module, shots=4000)
-        .histogram()
-    )
+    hist = dict(Machine(num_qubits=8, registry=_registry()).eval(module, shots=4000).histogram())
     # c[0] is the teleported |+> state (random); c[1] is the fresh |0>
     # substituted for "source" once it was measured -- deterministic.
     assert set(hist) == {(0, 0), (1, 0)}

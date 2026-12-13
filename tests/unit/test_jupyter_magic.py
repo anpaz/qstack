@@ -15,7 +15,7 @@ PREPARE_ONE = """
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 
-extern selector repeat_until_one(bit) -> int;
+extern repeat_until_one(bit) -> int;
 
 def prepare_one(qubit q) {
   qubit[1] ancilla;

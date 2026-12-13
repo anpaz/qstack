@@ -226,9 +226,7 @@ class _Lower:
 
         for child in tree.children:
             if _is_tree(child, "extern_decl"):
-                self._build_extern(child, selector=False)
-            elif _is_tree(child, "selector_decl"):
-                self._build_extern(child, selector=True)
+                self._build_extern(child)
 
         for definition in definitions:
             self._build_definition(definition)
@@ -241,21 +239,20 @@ class _Lower:
     # ------------------------------------------------------------------
     # declarations and kernels
 
-    def _build_extern(self, node: Tree, *, selector: bool) -> None:
+    def _build_extern(self, node: Tree) -> None:
+        """Declare a callback: an extern returning bit is a decoder, one returning int a selector."""
         name = str(node.children[0])
         types = list(node.children[1].children)
         if any(typ.data != "bit_type" for typ in types):
             raise NotImplementedError(f"callback @{name}: only bit inputs are supported")
         arity = len(types)
         result = node.children[2]
-        if selector:
-            if result.data != "int_type":
-                raise NotImplementedError(f"selector @{name}: result must be int")
+        if result.data == "int_type":
             self.selector_arity[name] = arity
             self.module.body.block.add_op(SelectorOp(name, arity))
             return
         if result.data != "bit_type":
-            raise NotImplementedError(f"decoder @{name}: result must be bit")
+            raise NotImplementedError(f"callback @{name}: result must be bit (a decoder) or int (a selector)")
         self.decoder_arity[name] = arity
         self.module.body.block.add_op(DecoderOp(name, arity))
 
@@ -372,7 +369,8 @@ class _Lower:
         name = str(node.children[0])
         kind, table = ("selector", self.selector_arity) if selector else ("decoder", self.decoder_arity)
         if name not in table:
-            raise ValueError(f"{frame.where}: @{name} is not a declared {kind}")
+            result = "int" if selector else "bit"
+            raise ValueError(f"{frame.where}: @{name} is not a declared {kind} (an extern that returns {result})")
         arguments = node.children[1].children if len(node.children) > 1 else []
         bit_names = [self._bit_name(item, frame) for item in arguments if isinstance(item, Tree)]
         if len(bit_names) != table[name]:

@@ -8,7 +8,7 @@ import pytest
 from lark.exceptions import UnexpectedInput
 from xdsl.dialects.builtin import ModuleOp
 
-from qstack.dialect.core import AllocOp, KernelOp
+from qstack.dialect.core import AllocOp, DecoderOp, KernelOp, SelectorOp
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface import compile_qasm
 from qstack.surface.parser import parse
@@ -27,11 +27,7 @@ def _allocations(kernel: KernelOp) -> int:
 
 
 def _kernel(module: ModuleOp, name: str) -> KernelOp:
-    return next(
-        op
-        for op in module.body.ops
-        if isinstance(op, KernelOp) and op.sym_name.data == name
-    )
+    return next(op for op in module.body.ops if isinstance(op, KernelOp) and op.sym_name.data == name)
 
 
 WRAPPER = """
@@ -70,7 +66,7 @@ SWITCH_MEASURE = """
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 
-extern selector choose(bit) -> int;
+extern choose(bit) -> int;
 
 def switch_measure(qubit a, qubit b) {
   bit flag;
@@ -117,7 +113,7 @@ REPEATED_MEASUREMENT = """
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 
-extern selector choose2(bit, bit) -> int;
+extern choose2(bit, bit) -> int;
 
 def measure_twice(qubit a) {
   bit m1;
@@ -303,7 +299,7 @@ ARM_QREG = """
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 
-extern selector flip_if(bit) -> int;
+extern flip_if(bit) -> int;
 
 def f(qubit q) {
   qubit[1] a;
@@ -343,7 +339,7 @@ def test_a_qubit_measured_before_a_switch_can_be_used_in_an_arm() -> None:
     source = """
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
-extern selector flip_if(bit) -> int;
+extern flip_if(bit) -> int;
 def f(qubit q) {
   bit m;
   x q;
@@ -381,7 +377,7 @@ def test_an_ancilla_used_only_inside_an_arm_must_be_declared_there() -> None:
     source = """
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
-extern selector flip_if(bit) -> int;
+extern flip_if(bit) -> int;
 def f(qubit q) {
   qubit[1] a;
   bit m;
@@ -404,7 +400,7 @@ measure q[0] -> c[0];
 def test_while_does_not_parse() -> None:
     # A loop whose length depends on measurements is a recursive def.
     with pytest.raises(UnexpectedInput):
-        parse("QSTACKQASM 0.1;\nextern selector s(bit) -> int;\nbit m;\nwhile (s(m)) { }\n")
+        parse("QSTACKQASM 0.1;\nextern s(bit) -> int;\nbit m;\nwhile (s(m)) { }\n")
 
 
 def test_a_qubit_declared_in_a_for_body_is_local_to_each_iteration() -> None:
@@ -445,7 +441,7 @@ measure q -> m;
 _HEADER = """
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
-extern selector to_int(bit) -> int;
+extern to_int(bit) -> int;
 def flip(qubit q) { x q; }
 qubit q;
 bit m;
@@ -466,15 +462,39 @@ def test_misused_defs_gates_and_selectors_are_compile_errors(statements: str, me
         _module(_HEADER + statements)
 
 
-def test_a_selector_returns_int() -> None:
-    with pytest.raises(NotImplementedError, match="result must be int"):
-        _module("QSTACKQASM 0.1;\nextern selector s(bit) -> bit;\n")
+def test_the_result_type_decides_the_callback_kind() -> None:
+    module = _module(
+        "QSTACKQASM 0.1;\nextern s(bit) -> int;\nextern d(bit, bit) -> bit;\nqubit q;\nbit m;\nmeasure q -> m;\n"
+    )
+    callbacks = [(type(op), op.sym_name.data) for op in module.body.ops if isinstance(op, (SelectorOp, DecoderOp))]
+    assert callbacks == [(SelectorOp, "s"), (DecoderOp, "d")]
 
 
-def test_a_selector_declared_bool_does_not_parse() -> None:
-    # A selector is declared -> int.
+def test_an_extern_returns_bit_or_int() -> None:
+    with pytest.raises(NotImplementedError, match="result must be bit \\(a decoder\\) or int \\(a selector\\)"):
+        _module("QSTACKQASM 0.1;\nextern s(bit) -> qubit;\n")
+
+
+def test_an_extern_declared_bool_does_not_parse() -> None:
     with pytest.raises(UnexpectedInput):
-        parse("QSTACKQASM 0.1;\nextern selector s(bit) -> bool;\n")
+        parse("QSTACKQASM 0.1;\nextern s(bit) -> bool;\n")
+
+
+@pytest.mark.parametrize(
+    ("declaration", "statements", "message"),
+    [
+        (
+            "extern d(bit) -> bit;",
+            "switch (d(m)) { case 0 { } }",
+            "@d is not a declared selector \\(an extern that returns int\\)",
+        ),
+        ("extern s(bit) -> int;", "bit b = s(m);", "@s is not a declared decoder \\(an extern that returns bit\\)"),
+    ],
+)
+def test_a_callback_is_used_as_its_result_type_says(declaration: str, statements: str, message: str) -> None:
+    source = f'QSTACKQASM 0.1;\ninclude "qstack/cliffords.inc";\n{declaration}\nqubit q;\nbit m;\nmeasure q -> m;\n{statements}\n'
+    with pytest.raises(ValueError, match=message):
+        _module(source)
 
 
 @pytest.mark.parametrize("declaration", ["qreg q[1];", "creg c[1];"])

@@ -3,13 +3,12 @@
 // QSTACKQASM borrows OpenQASM 3's syntax and shares its file extension
 // (.qasm) so editor highlighting carries over, but it is not a subset of
 // OpenQASM 3 and is not compatible with OpenQASM 3 toolchains. Beyond its own
-// header, the only new syntax is the `selector` modifier on `extern`.
-// QSTACKQASM also lifts one OpenQASM scope rule: qubits can be declared
-// inside a `def` and in any block.
+// header, it adds no syntax. It lifts one OpenQASM scope rule: qubits can be
+// declared inside a `def` and in any block.
 //
 // Covers:
 //   - QSTACKQASM header, include
-//   - extern (decoder) and extern selector declarations
+//   - extern declarations: `-> bit` is a decoder, `-> int` a selector
 //   - def with qubit / bit declarations, gate application, def call,
 //     measure, decoder call, switch, for
 //   - the same statements at the top level
@@ -20,11 +19,9 @@ header: "QSTACKQASM" NUMBER ";"
 include: "include" STRING ";"
 
 ?decl: extern_decl
-     | selector_decl
      | def_decl
 
 extern_decl: "extern" IDENT "(" type_list ")" "->" type ";"
-selector_decl: "extern" "selector" IDENT "(" type_list ")" "->" type ";"
 
 def_decl: "def" IDENT "(" param_list? ")" return_type? block
 
@@ -73,7 +70,7 @@ decode_stmt: "bit" IDENT "=" callback_call ";"    -> decode_decl
            | bit_target "=" callback_call ";"     -> decode_assign
 
 // switch (selector(b1, b2, ...)) { case 0 { ... } case 1 { ... } }
-// the selector is declared `-> int`
+// the selector is an extern declared `-> int`
 switch_stmt: "switch" "(" callback_call ")" "{" case_arm+ "}"
 case_arm: "case" NUMBER block
 

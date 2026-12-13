@@ -21,7 +21,7 @@ PREPARE_ONE = """
 QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 
-extern selector repeat_until_one(bit) -> int;
+extern repeat_until_one(bit) -> int;
 
 def prepare_one(qubit q) {
   qubit[1] ancilla;
@@ -49,7 +49,7 @@ def _module(src: str) -> ModuleOp:
 def test_prepare_one_lowers_to_expected_symbols() -> None:
     m = _module(PREPARE_ONE)
     syms = {op.sym_name.data: op for op in m.body.ops if hasattr(op, "sym_name")}
-    # extern selector + def + main + auto-generated case continuations
+    # extern + def + main + auto-generated case continuations
     assert "repeat_until_one" in syms
     assert "prepare_one" in syms
     assert "main" in syms
