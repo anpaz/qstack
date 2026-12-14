@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, TypeAlias, cast
 
 from xdsl.dialects.builtin import ArrayAttr, ModuleOp, StringAttr
 from xdsl.ir import Block, Operation, Region, SSAValue
 
-from qstack.compilation import CompilationResult, module_text
+from qstack.compilation import ArtifactError, CompilationResult, module_text
 from qstack.encoding import Encoding
 from qstack.dialect import QubitType
 from qstack.dialect.core import (
@@ -77,8 +78,13 @@ class LoweringContext:
 Lowered: TypeAlias = (
     tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]
     | tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup], RuleKind]
+    | Operation
 )
-"""Target operations and outputs, and optionally the kind of rule they apply."""
+"""Target operations and outputs, and optionally the kind of rule they apply.
+
+A hook or handler returns the source operation itself for an operation it
+leaves as it is: the pass copies it and records the copy as an identity claim.
+"""
 
 Handler: TypeAlias = Callable[[Operation, tuple[SSAValue | QubitGroup, ...], LoweringContext], Lowered]
 
@@ -120,7 +126,8 @@ class LoweringPass:
             result = CompilationResult.from_module(result)
         module = result.module
         validate_module(module)
-        source_snapshot = module_text(module)
+        # The previous step recorded the text of the module it returned.
+        source_snapshot = result.artifact.target if result.artifact is not None else module_text(module)
 
         context = self.prepare_run(module)
 
@@ -151,8 +158,16 @@ class LoweringPass:
         )
         output.location = module.location
         validate_module(output)
-        witness = witness_from_replacements(module, output, context.replacements, encoding=self.encoding)
-        return CompilationResult.from_step(result, output, witness, source_snapshot=source_snapshot)
+        source_ir = module_text(module)
+        if source_ir != source_snapshot:
+            if result.artifact is not None:
+                raise ArtifactError("source module differs from the target IR its step recorded")
+            raise ArtifactError("compiler mutated its source module")
+        target_ir = module_text(output)
+        build_witness = partial(witness_from_replacements, module, output, context.replacements, encoding=self.encoding)
+        return CompilationResult.from_step(
+            result, output, build_witness, source_ir=source_ir, target_ir=target_ir, validated=True
+        )
 
     def prepare_run(self, module: ModuleOp) -> LoweringContext:
         """Analyze the source module and create this invocation's run context."""
@@ -393,29 +408,35 @@ class LoweringPass:
         Replacement.
         """
         encoded = not self.encoding.is_identity
+
+        def kind(lowered: Lowered, default: RuleKind):
+            if lowered is source:
+                return self.preserve_operation(source, mapped_operands, context)
+            return _with_kind(lowered, default)
+
         handler = self.operation_handlers().get(type(source))
         if handler is not None:
-            return _with_kind(handler(source, mapped_operands, context), "gate")
+            return kind(handler(source, mapped_operands, context), "gate")
         if isinstance(source, AllocOp):
-            return _with_kind(
-                self.lower_alloc(source, mapped_operands, context), "preparation" if encoded else "identity"
-            )
+            return kind(self.lower_alloc(source, mapped_operands, context), "preparation" if encoded else "identity")
         if isinstance(source, MeasureOp):
             lowered = self.lower_measure(source, mapped_operands, context)
-            return _with_kind(lowered, "measurement" if encoded else "identity")
+            return kind(lowered, "measurement" if encoded else "identity")
         if isinstance(source, DecodeOp):
-            return _with_kind(self.lower_decode(source, mapped_operands, context), "identity")
+            return kind(self.lower_decode(source, mapped_operands, context), "identity")
         if isinstance(source, (CallOp, SelectOp, ReturnOp)):
             lower = {CallOp: self.lower_call, SelectOp: self.lower_select, ReturnOp: self.lower_return}[type(source)]
-            # Only qubit ports widen; a callee's new callbacks leave the operation as it is.
-            ports = (*source.operands, *source.results)
-            widens = encoded and any(isinstance(value.type, QubitType) for value in ports)
-            return _with_kind(lower(source, mapped_operands, context), "widening" if widens else "identity")
+            return kind(lower(source, mapped_operands, context), "widening" if self._widens(source) else "identity")
         if is_preparation(source) and encoded:
-            return _with_kind(self.lower_preparation(source, mapped_operands, context), "widening")
+            return kind(self.lower_preparation(source, mapped_operands, context), "widening")
         if self.preserve_unhandled_operations:
             return self.preserve_operation(source, mapped_operands, context)
         raise self.error(context, f"unsupported operation {source.name!r}")
+
+    def _widens(self, source: Operation) -> bool:
+        """Whether the encoding widens a qubit port of ``source``; a callee's new callbacks leave it as it is."""
+        ports = (*source.operands, *source.results)
+        return not self.encoding.is_identity and any(isinstance(value.type, QubitType) for value in ports)
 
     def preserve_operation(
         self,
@@ -423,13 +444,14 @@ class LoweringPass:
         mapped_operands: tuple[SSAValue | QubitGroup, ...],
         context: LoweringContext,
     ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup], RuleKind]:
-        """Rebuild an otherwise unhandled operation with its mapped operands, as an identity rule.
+        """Copy an operation the pass leaves as it is onto its mapped operands, as an identity claim.
 
-        Preservation creates a new operation of the same type with the same
-        attributes and properties; it never attaches the source operation to
-        the target module.  It is valid only when every operand and result is a
-        scalar SSA value in the target representation.  A handler may return
-        its result to copy an operation it does not change.
+        This is what a hook or handler that returns its source operation
+        gets, and what an unhandled operation gets.  The copy is a new operation of the
+        same type with the same attributes and properties; the source
+        operation is never attached to the target module.  It is valid only
+        when every operand and result is a scalar SSA value in the target
+        representation.
         """
         mapper = {operand: value for operand, value in zip(source.operands, mapped_operands, strict=True)}
         target = source.clone_without_regions(mapper)
@@ -489,7 +511,9 @@ class LoweringPass:
         source: Operation,
         mapped_operands: tuple[SSAValue | QubitGroup, ...],
         context: LoweringContext,
-    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]:
+    ) -> Lowered:
+        if self.encoding.is_identity:
+            return source
         target = MeasureOp(operand=mapped_operands[0])
         copy_operation_metadata(source, target)
         return [target], (target.result,)
@@ -499,22 +523,19 @@ class LoweringPass:
         source: Operation,
         mapped_operands: tuple[SSAValue | QubitGroup, ...],
         context: LoweringContext,
-    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]:
-        assert isinstance(source, DecodeOp)
-        target = DecodeOp(
-            callee=source.callee,
-            bit_operands=mapped_operands,
-        )
-        copy_operation_metadata(source, target)
-        return [target], (target.result,)
+    ) -> Lowered:
+        """Leave a decode as it is: its operands are bits, which no encoding widens."""
+        return source
 
     def lower_call(
         self,
         source: Operation,
         mapped_operands: tuple[SSAValue | QubitGroup, ...],
         context: LoweringContext,
-    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]:
+    ) -> Lowered:
         assert isinstance(source, CallOp)
+        if not self._widens(source):
+            return source
         callee_signature = context.signatures[source.callee.root_reference]
         target = CallOp(
             source.callee,
@@ -529,8 +550,10 @@ class LoweringPass:
         source: Operation,
         mapped_operands: tuple[SSAValue | QubitGroup, ...],
         context: LoweringContext,
-    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]:
+    ) -> Lowered:
         assert isinstance(source, SelectOp)
+        if not self._widens(source):
+            return source
         bit_count = len(source.bit_operands)
         bits = mapped_operands[:bit_count]
         arguments = mapped_operands[bit_count:]
@@ -550,7 +573,9 @@ class LoweringPass:
         source: Operation,
         mapped_operands: tuple[SSAValue | QubitGroup, ...],
         context: LoweringContext,
-    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]:
+    ) -> Lowered:
+        if not self._widens(source):
+            return source
         target = ReturnOp(operands=self._flatten(mapped_operands))
         copy_operation_metadata(source, target)
         return [target], ()

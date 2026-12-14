@@ -108,7 +108,7 @@ def _encoder_rule(gates, logical_x="+XXX", inputs=1, outputs=None):
         "id": "encode",
         "kind": "encoder",
         "source": {
-            "name": "qec.encode",
+            "name": "qstack.encode",
             "inputs": inputs,
             "encoding": {
                 "physical_qubits": 3,

@@ -8,14 +8,14 @@ for any stabilizer code with one logical qubit:
 .. code-block:: text
 
     %s = <the named preparation>        # |psi>, unencoded, one qubit per logical result
-    %b = qec.encode %s                   # E|psi>, one bundle per logical result
+    %b = qstack.encode %s                   # E|psi>, one bundle per logical result
 
 That is the factory's definition, :meth:`qstack.dialect.qec.FactoryOp.definition`.
 It is not fault tolerant: an error on ``%s`` before or during encoding is an
 error on the logical state.  The replacement is a claim of an ``unfold`` rule,
 which the verifier checks against the factory's definition.  The named
 preparation stays for a later pass to implement in its instruction set, and
-:mod:`qstack.passes.encodings` replaces ``qec.encode`` with a circuit.
+:mod:`qstack.passes.encodings` replaces ``qstack.encode`` with a circuit.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from qstack.passes.base import LoweringPass
 
 
 class FactoryLowering(LoweringPass):
-    """Replace each ``qec.factory`` with its definition: its named preparation followed by ``qec.encode``."""
+    """Replace each ``qec.factory`` with its definition: its named preparation followed by ``qstack.encode``."""
 
     pass_id = "qstack.factories"
 
@@ -48,5 +48,5 @@ class FactoryLowering(LoweringPass):
 
 
 def lower_factories(result: ModuleOp | CompilationResult) -> CompilationResult:
-    """Return a fresh module with each ``qec.factory`` replaced by its preparation and ``qec.encode``."""
+    """Return a fresh module with each ``qec.factory`` replaced by its preparation and ``qstack.encode``."""
     return FactoryLowering().run(result)

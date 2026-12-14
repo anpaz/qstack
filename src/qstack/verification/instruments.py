@@ -10,7 +10,7 @@ from xdsl.dialects.builtin import DictionaryAttr, ModuleOp, SymbolRefAttr
 from xdsl.parser import Parser
 
 from qstack.dialect.core import DecoderOp, QubitType, SelectorOp
-from qstack.dialect.qec import EncodeOp
+from qstack.dialect.core import EncodeOp
 from qstack.encoding import Encoding
 from qstack.verification.model import (
     Case,
@@ -67,7 +67,7 @@ def _prepares(pattern: Pattern) -> bool:
 
 
 def _encode(pattern: Pattern) -> Encode | None:
-    """The map a pattern of one ``qec.encode`` applies to its inputs, or ``None`` if it is not one."""
+    """The map a pattern of one ``qstack.encode`` applies to its inputs, or ``None`` if it is not one."""
     if len(pattern.operations) != 1:
         return None
     op = pattern.operations[0]
@@ -286,7 +286,7 @@ def project_instrument(rule: Rule, source: ModuleOp, target: ModuleOp, encoding:
         # The target encodes its unencoded inputs on fresh qubits, with nothing measured.
         logical = _encode(rule.source)
         if not encoding.is_identity or logical is None:
-            raise ValueError("an encoder must replace one qec.encode under the identity encoding")
+            raise ValueError("an encoder must replace one qstack.encode under the identity encoding")
         inputs, output_count = logical.inputs, logical.inputs * logical.encoding.physical_qubits
     else:
         # A gate-only source; an empty one is a claim against the identity.

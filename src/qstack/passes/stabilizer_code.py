@@ -170,19 +170,33 @@ class StabilizerChecks:
         with an empty target.  Each check is then inserted as a fixup claim
         against the identity, which measures the check and applies its
         destabilizer if it gives 1.  In the code space every check gives 0.
+
+        The fixup claims come tagged, and the last check's fixup carries the
+        source operation's attributes.
         """
         (value,), (result,) = source.operands, source.results
+        selector = context.compiler_callbacks["fix_check"].sym_name.data
+        last = len(self.destabilizers) - 1
         claims = [Replacement((source,), (), ((value, group),), ((result, group),), kind="gate")]
         for index in range(len(self.destabilizers)):
             operations, data = self.round(claims[-1].outputs[0][1].qubits, context, (index,))
             for op in operations:
                 op.location = source.location
-            if index == len(self.destabilizers) - 1:
+            if index == last:
                 # As in other lowerings, the operation that produces the final
                 # representation carries the source operation's attributes.
                 operations[-1].attributes.update(source.attributes)
             outputs = ((result, QubitGroup(data)),)
-            claims.append(Replacement((), tuple(operations), claims[-1].outputs, outputs, kind="fixup"))
+            claims.append(
+                Replacement(
+                    (),
+                    tuple(operations),
+                    claims[-1].outputs,
+                    outputs,
+                    check_tags(operations, selector),
+                    kind="fixup",
+                )
+            )
         return claims
 
     def register_callbacks(self, registry: CallbackRegistry) -> None:
@@ -264,11 +278,11 @@ class StabilizerCodePass(LoweringPass):
                     except ValueError as exc:
                         raise self.error(context, f"cannot state what the decoder returns: {exc}") from exc
                     claims = [replace(claims[0], decoder_premise=premise)]
-            if selector is not None:
-                claims = [
-                    replace(claim, case_tags=check_tags(claim.target_operations, selector.sym_name.data))
-                    for claim in claims
-                ]
+                if selector is not None:
+                    claims = [
+                        replace(claim, case_tags=check_tags(claim.target_operations, selector.sym_name.data))
+                        for claim in claims
+                    ]
             for claim in claims:
                 replacements.append(claim)
                 value_map.update(claim.outputs)

@@ -55,7 +55,7 @@ h q[0]; cx q[0], q[1]; measure q[0] -> c[0]; measure q[1] -> c[1];""")
     cx = body[index]
     assert body[index + 1].qubit is cx.control_out
     assert body[index + 2].qubit is cx.target_out
-    rules = {rule.id for rule in step.witness.rules if rule.kind == "identity_insertion"}
+    rules = {rule.id for rule in step.witness.rules if rule.kind == "insertion"}
     insertions = [claim for claim in step.witness.claims if claim.rule in rules]
     assert len(insertions) == 5
     assert all(not claim.source_ops and claim.inputs != claim.outputs for claim in insertions)
@@ -81,7 +81,7 @@ def test_insertion_is_verified_by_its_matrix_and_not_its_placement(tmp_path):
                             (after,),
                             ((source.qubit, before),),
                             ((source.qubit, after.result),),
-                            kind="identity_insertion",
+                            kind="insertion",
                         )
                     )
                     value_map[source.qubit] = after.result
@@ -96,7 +96,7 @@ def test_insertion_is_verified_by_its_matrix_and_not_its_placement(tmp_path):
     good = inject_syndrome_extraction(source).save(tmp_path / "injection.json")
     assert _check_step(CompilationResult.load(good.artifact_path)).status == "VERIFIED"
     bad = InsertX().run(source)
-    (rule,) = (rule for rule in bad.witness.rules if rule.kind == "identity_insertion")
+    (rule,) = (rule for rule in bad.witness.rules if rule.kind == "insertion")
     (verdict,) = (verdict for verdict in _check_step(bad).rules if verdict.rule == rule.id)
     assert verdict.status == "REFUTED"
 

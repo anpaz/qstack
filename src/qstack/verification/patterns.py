@@ -34,80 +34,21 @@ def operation_sources(op: Operation, sources: Mapping[str, set[str]]) -> tuple[s
     return tuple(sorted(used))
 
 
-def canonical_pattern(pattern: Pattern) -> Pattern:
-    """Number graph nodes from ordered outputs, respecting data and host wires.
+def _check_connected(pattern: Pattern) -> None:
+    """Require every operation of a pattern to reach its outputs, unless it gives no results.
 
-    Independent operations may appear in either textual order. Following
-    producers backwards gives the same numbering in either case, while host
-    predecessors retain the order of operations that may share callback state.
+    Valid closed regions end in a return; open regions end at output ports.
     """
-    return _canonical(pattern)[0]
-
-
-def canonical_order(pattern: Pattern) -> tuple[int, ...]:
-    """The position each of a pattern's operations takes in its canonical pattern."""
-    mapping = _canonical(pattern)[1]
-    return tuple(mapping[index] for index in range(len(pattern.operations)))
-
-
-def _canonical(pattern: Pattern) -> tuple[Pattern, dict[int, int]]:
-    predecessors: dict[int, list[int]] = {}
-    last: dict[str, int] = {}
-    for index, op in enumerate(pattern.operations):
-        predecessors[index] = [last[source] for source in op.hosts if source in last]
-        for source in op.hosts:
-            last[source] = index
-    mapping: dict[int, int] = {}
-    operations: list[PatternOp] = []
-
-    def reference(ref: ValueRef) -> None:
-        if ref.kind == "arg":
-            if ref.slot != 0 or not 0 <= ref.index < len(pattern.inputs):
-                raise ValueError("invalid pattern input reference")
-        elif ref.kind != "result" or not 0 <= ref.index < len(pattern.operations):
-            raise ValueError("invalid pattern operation reference")
-        elif not 0 <= ref.slot < len(pattern.operations[ref.index].result_types):
-            raise ValueError("invalid pattern result reference")
-
-    def mapped(ref: ValueRef) -> ValueRef:
-        return ref if ref.kind == "arg" else ValueRef("result", mapping[ref.index], ref.slot)
-
-    def visit(index: int) -> None:
-        visiting: set[int] = set()
-        pending = [(index, False)]
-        while pending:
-            current, expanded = pending.pop()
-            if current in mapping:
-                continue
-            op = pattern.operations[current]
-            if expanded:
-                mapping[current] = len(operations)
-                operations.append(replace(op, operands=tuple(mapped(ref) for ref in op.operands)))
-                visiting.remove(current)
-                continue
-            if current in visiting:
-                raise ValueError("cyclic rule pattern")
-            visiting.add(current)
-            for ref in op.operands:
-                reference(ref)
-            dependencies = [*predecessors[current], *(ref.index for ref in op.operands if ref.kind == "result")]
-            pending.append((current, True))
-            pending.extend((dependency, False) for dependency in reversed(dependencies))
-
-    def value(ref: ValueRef) -> ValueRef:
-        reference(ref)
-        if ref.kind == "result":
-            visit(ref.index)
-        return mapped(ref)
-
-    outputs = tuple(value(ref) for ref in pattern.outputs)
-    # Valid closed regions end in a return; open regions end at output ports.
-    for index, op in enumerate(pattern.operations):
-        if not op.result_types:
-            visit(index)
-    if len(mapping) != len(pattern.operations):
+    reached: set[int] = set()
+    pending = [ref.index for ref in pattern.outputs if ref.kind == "result"]
+    pending.extend(index for index, op in enumerate(pattern.operations) if not op.result_types)
+    while pending:
+        index = pending.pop()
+        if index not in reached:
+            reached.add(index)
+            pending.extend(ref.index for ref in pattern.operations[index].operands if ref.kind == "result")
+    if len(reached) != len(pattern.operations):
         raise ValueError("pattern contains operations disconnected from its outputs")
-    return Pattern(pattern.inputs, tuple(operations), outputs), mapping
 
 
 def extract_pattern(
@@ -115,13 +56,12 @@ def extract_pattern(
     inputs: Sequence[SSAValue],
     outputs: Sequence[SSAValue],
     sources: Mapping[str, set[str]],
-    *,
-    canonical: bool = True,
 ) -> Pattern:
     """Read an actual IR fragment, its operations in block order, as a graph with numbered boundary ports.
 
-    The graph is canonical unless ``canonical`` is false, when its operations
-    keep the fragment's order.
+    Only the SSA names are replaced, by boundary ports and producers' positions;
+    the operations keep the fragment's order, so the same fragment in another
+    order is another pattern.
     """
     refs = {value: ValueRef("arg", index) for index, value in enumerate(inputs)}
     operations: list[PatternOp] = []
@@ -149,7 +89,55 @@ def extract_pattern(
     except KeyError as exc:
         raise ValueError("pattern output is outside its boundary") from exc
     pattern = Pattern(tuple(str(value.type) for value in inputs), tuple(operations), result_refs)
-    return canonical_pattern(pattern) if canonical else pattern
+    _check_connected(pattern)
+    return pattern
+
+
+SiteForm = tuple
+"""The value :func:`site_form` returns."""
+
+
+def site_form(
+    region: Sequence[Operation],
+    inputs: Sequence[SSAValue],
+    outputs: Sequence[SSAValue],
+    sources: Mapping[str, set[str]],
+) -> SiteForm | None:
+    """A fragment with each value replaced by its boundary port or producer, to compare with ``==``.
+
+    Each operation, in block order, becomes its name, its operands' ports
+    or producers, its result types, its properties and attributes, and its
+    callback sources, with types and attributes kept as xDSL objects.
+    Comparing two forms never prints anything.  Equal forms extract to
+    equal patterns, except that xDSL compares attributes as values: a float
+    ``-0.0`` equals ``0.0``.  The same fragment in another block order has
+    another form.  Returns ``None`` when the fragment uses a value outside
+    its boundary, which :func:`extract_pattern` reports.
+    """
+    refs: dict[SSAValue, int | tuple[int, int]] = {value: index for index, value in enumerate(inputs)}
+    operations = []
+    for position, op in enumerate(region):
+        try:
+            operands = tuple(refs[value] for value in op.operands)
+        except KeyError:
+            return None
+        operations.append(
+            (
+                op.name,
+                operands,
+                tuple(result.type for result in op.results),
+                tuple(sorted(op.properties.items())),
+                tuple(sorted(op.attributes.items())),
+                operation_sources(op, sources),
+            )
+        )
+        for slot, result in enumerate(op.results):
+            refs[result] = (position, slot)
+    try:
+        result_refs = tuple(refs[value] for value in outputs)
+    except KeyError:
+        return None
+    return tuple(value.type for value in inputs), tuple(operations), result_refs
 
 
 def _type(name: str) -> Attribute:

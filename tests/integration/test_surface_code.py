@@ -23,6 +23,9 @@ from qstack.passes import (
 )
 from qstack.runtime import CallbackRegistry, Machine, StimQPU
 from qstack.surface import compile_qasm
+import qstack.verification.builder as builder
+import qstack.verification.witness_check as witness_check
+from qstack.compilation import CompilationResult
 from qstack.verification import installed_rule_backends
 from qstack.verification.patterns import pattern_circuit
 from qstack.verification.verifier import _check_step
@@ -266,3 +269,58 @@ def test_prepare_one_with_t_injection_and_recursive_calls():
     encoded = lower_surface_code(scheduled, registry, distance=3)
     atoms = lower_cliffords_to_atoms(lower_encodings(lower_factories(encoded)))
     assert not any(op.name.startswith(("qec.", "magic.", "cliffords.")) for op in atoms.module.walk())
+
+
+def test_repeated_check_fixups_reuse_their_rule_and_give_the_same_witness(monkeypatch):
+    source = inject_syndrome_extraction(bell("Z"))
+    extracted = []
+    extract = builder.extract_pattern
+
+    def counted(*args, **kwargs):
+        extracted.append(1)
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(builder, "extract_pattern", counted)
+    steps = {}
+    for check in (True, False):
+        monkeypatch.setattr(builder, "CHECK_REUSED_RULES", check)
+        extracted.clear()
+        steps[check] = (lower_surface_code(source, CallbackRegistry(), distance=3), len(extracted))
+    (derived, every), (reused, fewer) = steps[True], steps[False]
+    assert fewer < every
+    assert reused.read_artifact().fingerprint() == derived.read_artifact().fingerprint()
+
+
+def test_the_verifier_extracts_a_site_only_when_its_form_is_new(monkeypatch):
+    step = lower_surface_code(inject_syndrome_extraction(bell("Z")), CallbackRegistry(), distance=3)
+    extracted = []
+    extract = witness_check.extract_pattern
+
+    def counted(*args, **kwargs):
+        extracted.append(1)
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(witness_check, "extract_pattern", counted)
+    reports = {}
+    for check in (True, False):
+        monkeypatch.setattr(witness_check, "CHECK_REFERENCES", check)
+        extracted.clear()
+        reports[check] = (_check_step(step, cache=False), len(extracted))
+    (every, all_sites), (fewer, some_sites) = reports[True], reports[False]
+    assert some_sites < all_sites
+    assert (fewer.status, fewer.rules) == (every.status, every.rules)
+
+
+def test_a_claim_unlike_its_rules_reference_site_is_still_refuted(monkeypatch):
+    monkeypatch.setattr(witness_check, "CHECK_REFERENCES", False)
+    step = lower_surface_code(inject_syndrome_extraction(bell("Z")), CallbackRegistry(), distance=3)
+    witness = step.witness
+    fixups = [rule.id for rule in witness.rules if rule.kind == "fixup"]
+    claims = list(witness.claims)
+    # A later claim of one check's fixup, renamed as another check's whose reference site comes first.
+    first = next(index for index, claim in enumerate(claims) if claim.rule == fixups[1])
+    later = next(index for index, claim in enumerate(claims) if claim.rule == fixups[0] and index > first)
+    claims[later] = replace(claims[later], rule=fixups[1])
+    forged = CompilationResult.from_step(step.source, step.module, replace(witness, claims=tuple(claims)))
+    report = _check_step(forged, cache=False)
+    assert report.status == "REFUTED" and "does not instantiate rule" in report.detail

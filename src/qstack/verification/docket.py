@@ -417,7 +417,7 @@ def _rule_panel(
 def _match_report(
     report: VerificationReport,
     artifact: CompilationArtifact,
-    artifact_path: Path,
+    artifact_path: Path | None,
 ) -> bool:
     """Check the report's association and indicate when it relies on a recorded path."""
     fingerprint = report.artifact_sha256
@@ -427,7 +427,10 @@ def _match_report(
             if report.artifact_path is None:
                 raise ArtifactError("no artifact path recorded")
             original_path = Path(report.artifact_path)
-            original = artifact if original_path.resolve() == artifact_path.resolve() else load_artifact(original_path)
+            if artifact_path is not None and original_path.resolve() == artifact_path.resolve():
+                original = artifact
+            else:
+                original = load_artifact(original_path)
             fingerprint = original.fingerprint()
         except ArtifactError as exc:
             raise ValueError(
@@ -479,14 +482,9 @@ def generate_docket(
     dot = shutil.which("dot")
     if dot is None:
         raise ValueError("Graphviz's dot executable is required to generate a docket")
-    if isinstance(compilation, CompilationResult):
-        if compilation.artifact_path is None:
-            raise ValueError("the compilation result has no saved step artifact")
-        artifact_path = compilation.artifact_path
-    else:
-        artifact_path = Path(compilation)
+    artifact_path = compilation.artifact_path if isinstance(compilation, CompilationResult) else Path(compilation)
     output_path = Path(output_path)
-    input_paths = [artifact_path]
+    input_paths = [artifact_path] if artifact_path is not None else []
     if isinstance(report, (str, Path)):
         input_paths.append(Path(report))
         report = VerificationReport.load(report)
@@ -494,11 +492,11 @@ def generate_docket(
         if path.resolve() == output_path.resolve() or (output_path.exists() and os.path.samefile(path, output_path)):
             raise ValueError("the HTML destination must differ from its inputs")
 
-    artifact = load_artifact(artifact_path)
+    artifact = compilation.read_artifact() if isinstance(compilation, CompilationResult) else load_artifact(compilation)
     if isinstance(compilation, CompilationResult) and (
         compilation.witness != artifact.witness or module_text(compilation.module) != artifact.target
     ):
-        raise ValueError("compilation result differs from its saved step artifact")
+        raise ValueError("compilation result differs from its step artifact")
     if report is None and not witness_only:
         if isinstance(compilation, CheckedCompilation) and compilation.report is not None:
             report = compilation.report
@@ -606,7 +604,7 @@ def generate_docket(
     if report:
         navigation += _navigation("Classical obligations", obligation_entries)
     html = template.substitute(
-        filename=escape(artifact_path.name),
+        filename=escape(artifact_path.name if artifact_path is not None else "In-memory step"),
         summary=(
             f"<strong>Step verdict</strong> {_status(report.status)} "
             f'<span class="muted">· {escape(report.detail + report_note)}</span>'

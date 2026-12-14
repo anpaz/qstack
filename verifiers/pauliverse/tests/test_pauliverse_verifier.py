@@ -204,7 +204,7 @@ def encoder_rule(operations, logical_x="+XXX", inputs=1, outputs=None):
     return dict(
         id="encode",
         kind="encoder",
-        source=dict(name="qec.encode", inputs=inputs, encoding=code),
+        source=dict(name="qstack.encode", inputs=inputs, encoding=code),
         target=dict(width=3 * inputs, operations=operations, outputs=outputs or list(range(3 * inputs))),
     )
 

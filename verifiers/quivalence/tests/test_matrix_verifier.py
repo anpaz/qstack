@@ -207,7 +207,7 @@ def _encoder(gates, logical_x="+XXX", inputs=1, outputs=None):
     return {
         "id": "encode",
         "kind": "encoder",
-        "source": {"name": "qec.encode", "inputs": inputs, "encoding": code},
+        "source": {"name": "qstack.encode", "inputs": inputs, "encoding": code},
         "target": {"width": 3 * inputs, "operations": gates, "outputs": outputs or list(range(3 * inputs))},
     }
 

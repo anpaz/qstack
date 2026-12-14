@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from hashlib import sha256
 from typing import Any, Literal
 
 import numpy as np
@@ -199,7 +198,7 @@ class DecoderPremise:
 
 RuleKind = Literal[
     "identity",
-    "identity_insertion",
+    "insertion",
     "gate",
     "inline",
     "unfold",
@@ -406,15 +405,19 @@ class Witness:
         kernels: tuple[KernelBoundary, ...],
         encoding: Encoding = Encoding.identity(),
         introduced_kernels: tuple[str, ...] = (),
+        snapshot_hashes: tuple[str, str] | None = None,
     ) -> Witness:
-        """Bind a witness to the exact IR snapshots a compiler will persist."""
-        from qstack.compilation import module_text
+        """Bind a witness to the exact IR snapshots a compiler will persist.
 
-        source_hash = sha256(module_text(source_module).encode("utf-8")).hexdigest()
-        target_hash = sha256(module_text(target_module).encode("utf-8")).hexdigest()
+        Use the source and target hashes from the compilation step when
+        available. Standalone callers can supply just the modules.
+        """
+        if snapshot_hashes is None:
+            from qstack.compilation import _digest, module_text
+
+            snapshot_hashes = (_digest(module_text(source_module)), _digest(module_text(target_module)))
         return cls(
-            source_hash,
-            target_hash,
+            *snapshot_hashes,
             rules,
             claims,
             edges,

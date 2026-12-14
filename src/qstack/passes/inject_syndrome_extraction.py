@@ -31,9 +31,7 @@ class InjectSyndromeExtraction(LoweringPass):
             before = value_map[value]
             op = SyndromeExtractionOp(before)
             op.location = location
-            replacements.append(
-                Replacement((), (op,), ((value, before),), ((value, op.result),), kind="identity_insertion")
-            )
+            replacements.append(Replacement((), (op,), ((value, before),), ((value, op.result),), kind="insertion"))
             value_map[value] = op.result
 
         for source in operations:

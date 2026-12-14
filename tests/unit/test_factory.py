@@ -6,7 +6,8 @@ from xdsl.utils.exceptions import VerifyException
 from qstack.dialect import QubitType
 from qstack.dialect.core import DerivedOp, UnitaryGateOp, is_preparation
 from qstack.dialect.magic import TStateOp
-from qstack.dialect.qec import EncodeOp, FactoryOp
+from qstack.dialect.core import EncodeOp
+from qstack.dialect.qec import FactoryOp
 from qstack.dialect.registry import registered_isa_dialects
 from qstack.encoding import _pauli_matrix
 from qstack.passes.steane import _STEANE_ENCODING

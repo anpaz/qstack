@@ -139,7 +139,7 @@ def test_inline_rejects_forged_callee_rule(tmp_path):
 
 def test_the_pass_names_the_rule_and_the_rule_check_decides(monkeypatch):
     # The builder takes the kind the pass names, so an inlined call claimed as an
-    # identity is refuted by the identity check itself.
+    # identity is refuted by the identity check itself: its claim copies no operation.
     def misnamed(*args, kind, **kwargs):
         return Replacement(*args, kind="identity" if kind == "inline" else kind, **kwargs)
 
@@ -149,5 +149,4 @@ def test_the_pass_names_the_rule_and_the_rule_check_decides(monkeypatch):
     assert rule.kind == "identity"
     report = _check_step(result, backends=())
     assert report.status == "REFUTED"
-    (verdict,) = (item for item in report.rules if item.rule == rule.id)
-    assert verdict.detail == "identity rule must pair the same single operation"
+    assert "an identity claim copies one operation" in report.detail

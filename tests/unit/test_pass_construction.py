@@ -6,6 +6,7 @@ import pytest
 from xdsl.dialects.builtin import ArrayAttr, ModuleOp, StringAttr
 from xdsl.ir import Block, Region
 
+from qstack.compilation import ArtifactError
 from qstack.dialect import BitType, QubitType
 from qstack.dialect.core import AllocOp, CallOp, DecoderOp, KernelOp, MeasureOp, ReturnOp
 from qstack.dialect.toy import MixOp, SkewOp
@@ -141,7 +142,8 @@ def test_lowering_preserves_kernel_and_callback_metadata() -> None:
     declaration.attributes["marker"] = StringAttr("callback")
     source.body.block.add_op(declaration)
 
-    target = Rep3BitLowering().run(source)
+    # The edited module is no longer the step's recorded output, so it enters as new IR.
+    target = Rep3BitLowering().run(source.module)
     target_main = next(op for op in target.body.ops if isinstance(op, KernelOp) and op.sym_name.data == "main")
     target_declaration = next(
         op for op in target.body.ops if isinstance(op, DecoderOp) and op.sym_name.data == "existing.1:decode"
@@ -149,6 +151,15 @@ def test_lowering_preserves_kernel_and_callback_metadata() -> None:
     assert target_main.attributes["marker"] == StringAttr("kernel")
     assert target_declaration.attributes["marker"] == StringAttr("callback")
     assert target_declaration.sym_name.data == "existing.1:decode"
+
+
+def test_lowering_rejects_a_result_edited_after_its_step() -> None:
+    source = ToyToCliffordTLowering().run(_toy("mix q[0];"))
+    main = next(op for op in source.body.ops if isinstance(op, KernelOp))
+    main.attributes["marker"] = StringAttr("kernel")
+
+    with pytest.raises(ArtifactError, match="differs from the target IR its step recorded"):
+        Rep3BitLowering().run(source)
 
 
 def test_pass_instance_does_not_reuse_run_state() -> None:

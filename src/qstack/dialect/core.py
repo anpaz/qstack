@@ -8,7 +8,7 @@ opaque callback declarations. The dialect deliberately does *not* use the
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import ClassVar, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, ClassVar, Protocol, runtime_checkable
 
 import numpy as np
 from xdsl.dialects.builtin import (
@@ -43,6 +43,10 @@ from xdsl.irdl.declarative_assembly_format import (
 from xdsl.parser import Parser
 from xdsl.printer import Printer
 from xdsl.traits import HasParent, IsolatedFromAbove, IsTerminator, SymbolOpInterface
+from xdsl.utils.exceptions import VerifyException
+
+if TYPE_CHECKING:
+    from qstack.encoding import Encoding
 
 
 @runtime_checkable
@@ -327,6 +331,68 @@ class CallOp(IRDLOperation):
         )
 
 
+def code_properties(encoding: Encoding) -> dict[str, ArrayAttr | StringAttr]:
+    """The properties that spell out a stabilizer code."""
+    return {
+        "stabilizers": ArrayAttr([StringAttr(word) for word in encoding.stabilizers]),
+        "logical_x": StringAttr(encoding.logical_x),
+        "logical_z": StringAttr(encoding.logical_z),
+    }
+
+
+def encoding_of(op: IRDLOperation) -> Encoding:
+    """The stabilizer code an operation's properties spell out."""
+    from qstack.encoding import Encoding
+
+    words = tuple(word.data for word in op.stabilizers.data)
+    return Encoding(len(words) + 1, words, op.logical_x.data, op.logical_z.data)
+
+
+@irdl_op_definition
+class EncodeOp(IRDLOperation):
+    """Encode each unencoded input qubit into one bundle of a stabilizer code.
+
+    The operation applies ``E`` to each input, where ``E`` maps ``|0>`` to
+    the code's logical zero, the state every stabilizer and logical Z fix,
+    and ``|1>`` to logical X applied to it.  Bundle ``b`` holds the state of
+    input ``b``.  Its meaning is given by the code, not by a definition: many
+    circuits apply ``E``, and a pass that replaces the operation with one
+    claims an encoder rule, which a backend checks for every input state.
+    """
+
+    name = "qstack.encode"
+
+    stabilizers = prop_def(ArrayAttr[StringAttr])
+    logical_x = prop_def(StringAttr)
+    logical_z = prop_def(StringAttr)
+    qubits = var_operand_def(QubitType)
+    results_ = var_result_def(QubitType)
+
+    assembly_format = (
+        "$qubits `stabilizers` $stabilizers `logical_x` $logical_x `logical_z` $logical_z attr-dict "
+        "`:` type($qubits) `->` type($results_)"
+    )
+
+    def __init__(self, qubits: Sequence[SSAValue], encoding: Encoding) -> None:
+        super().__init__(
+            operands=[list(qubits)],
+            properties=code_properties(encoding),
+            result_types=[[QubitType()] * (len(qubits) * encoding.physical_qubits)],
+        )
+
+    @property
+    def encoding(self) -> Encoding:
+        return encoding_of(self)
+
+    def verify_(self) -> None:
+        try:
+            encoding = self.encoding
+        except ValueError as exc:
+            raise VerifyException(f"{self.name}: {exc}") from exc
+        if not self.qubits or len(self.results_) != len(self.qubits) * encoding.physical_qubits:
+            raise VerifyException(f"{self.name} must return one bundle of {encoding.physical_qubits} qubits per input")
+
+
 @irdl_op_definition
 class DecodeOp(IRDLOperation):
     """Invoke an opaque declared decoder on a complete bit bundle."""
@@ -449,6 +515,7 @@ QStack = Dialect(
         MeasureOp,
         ReturnOp,
         CallOp,
+        EncodeOp,
         DecodeOp,
         SelectOp,
     ],

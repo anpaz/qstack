@@ -21,7 +21,7 @@ from qstack.dialect.core import (
     SelectOp,
     UnitaryGateOp,
 )
-from qstack.dialect.qec import EncodeOp
+from qstack.dialect.core import EncodeOp
 from qstack.encoding import Encoding, encoder
 from qstack.runtime.cpu import CPU
 from qstack.runtime.noise import NoiseChannel

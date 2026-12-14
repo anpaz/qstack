@@ -371,8 +371,9 @@ def test_identity_rule_cannot_hide_changed_gate(tmp_path):
         rules=tuple(replace(rule, kind="identity") if rule.id == "rewrite" else rule for rule in witness.rules),
     )
     report = _check_step(_result(source, target, witness, tmp_path), backends=())
+    # An identity claim is checked as a copy of its source site, which the changed gate is not.
     assert report.status == "REFUTED"
-    assert "identity rule" in next(rule.detail for rule in report.rules if rule.rule == "rewrite")
+    assert "does not copy the source site" in report.detail
 
 
 @pytest.mark.parametrize(
@@ -423,10 +424,16 @@ def test_tampered_artifact_is_rejected_before_rule_checks(tmp_path):
     assert "SHA-256" in _check_step(result).detail
 
 
-def test_mutated_returned_module_does_not_match_its_artifact(tmp_path):
+@pytest.mark.parametrize("saved", [False, True])
+def test_mutated_returned_module_does_not_match_its_artifact(tmp_path, saved):
     source, old = _program([HOp, HOp])
     target, new = _program([])
-    result = _result(source, target, _witness(source, target, old, new), tmp_path)
+    result = CompilationResult.from_step(
+        CompilationResult.from_module(source),
+        target,
+        _witness(source, target, old, new),
+        artifact_path=tmp_path / "step.json" if saved else None,
+    )
     result.module.attributes["tampered"] = StringAttr("yes")
     assert "result module differs" in _check_step(result).detail
 
@@ -548,7 +555,7 @@ def test_a_claim_whose_region_leaves_and_reenters_is_a_cycle(tmp_path):
     assert [(item.kernel, item.status) for item in report.kernels] == [("main", "REFUTED")]
 
 
-def test_graph_patterns_ignore_independent_gate_order():
+def test_patterns_keep_each_sides_operation_order(tmp_path):
     def module(reverse):
         block = Block()
         q0, q1 = AllocOp(), AllocOp()
@@ -570,8 +577,11 @@ def test_graph_patterns_ignore_independent_gate_order():
         boundary = tuple(zip(a.operands, b.operands)), tuple(zip(a.results, b.results))
         records.append(Replacement((a,), (b,), *boundary, kind="identity"))
     witness = witness_from_replacements(source, target, {"main": records}, encoding=Encoding.identity())
+    # Only SSA names are canonical: two independent gates in swapped order are a rule for the rule check to decide.
     rule = next(rule for rule in witness.rules if rule.kind == "gate")
-    assert rule.source == rule.target
+    assert [op.name for op in rule.source.operations] == ["cliffords.h", "cliffords.x"]
+    assert [op.name for op in rule.target.operations] == ["cliffords.x", "cliffords.h"]
+    assert _check_step(_result(source, target, witness, tmp_path), backends=()).status != "REFUTED"
 
 
 def test_gate_rule_checks_output_permutations(tmp_path):

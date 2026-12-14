@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 
+from qstack import compilation
 from qstack.compilation import CompilationResult
 from qstack.passes import lower_cliffords_to_atoms, lower_t_injection, optimize_cliffords
 from qstack.runtime import CallbackRegistry, Machine
@@ -71,6 +72,24 @@ def test_verify_checks_every_step_and_returns_a_result_to_run(checked_steps):
     assert {tuple(Machine(num_qubits=1).single_shot(checked)) for _ in range(10)} == {(0,)}
 
 
+def test_step_stays_in_memory_until_explicitly_saved(tmp_path, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("in-memory compilation or verification performed an extra IR round trip")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(compilation.tempfile, "mkstemp", unexpected)
+        patch.setattr(verifier, "parse_module", unexpected)
+        patch.setattr(compilation, "module_text", unexpected)
+        step = optimize_cliffords(compile_qasm(_HH))
+        checked = verify(step, cache=False)
+
+    assert checked.artifact_path is checked.report.artifact_path is None
+    saved = checked.save(tmp_path / "step.json")
+    assert saved.artifact_path == tmp_path / "step.json"
+    reloaded = verify(CompilationResult.load(saved.artifact_path), cache=False)
+    assert replace(reloaded.report, artifact_path=None) == checked.report
+
+
 def test_compiling_from_a_checked_result_checks_only_the_new_step(checked_steps):
     optimized = verify(optimize_cliffords(compile_qasm(_HH)))
     atoms = lower_cliffords_to_atoms(optimized)
@@ -119,8 +138,8 @@ def test_a_refuted_step_raises_with_its_report():
     assert "witness differs" in error.value.report.detail
 
 
-def test_verify_takes_no_saved_step():
-    step = optimize_cliffords(compile_qasm(_HH))
+def test_verify_takes_no_saved_step(tmp_path):
+    step = optimize_cliffords(compile_qasm(_HH)).save(tmp_path / "step.json")
 
     with pytest.raises(TypeError):
         verify(step.artifact_path)

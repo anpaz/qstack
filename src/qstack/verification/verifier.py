@@ -12,6 +12,7 @@ from typing import Iterable, Literal, Sequence
 
 from qstack.callbacks import resolve_callback
 from qstack.compilation import ArtifactError, CompilationResult, load_artifact, module_text, parse_module
+from qstack.validation import validate_module
 from qstack.verification.cache import cached_check, open_rule_cache
 from qstack.verification.instruments import selections, selector_table
 from qstack.verification.model import CircuitRule, InstrumentRule
@@ -252,7 +253,7 @@ def verify(
     pending: list[CompilationResult] = []
     current: CompilationResult | None = result
     while current is not None and not isinstance(current, CheckedCompilation):
-        if current.artifact_path is not None:
+        if current.artifact is not None or current.artifact_path is not None:
             pending.append(current)
         current = current.source
     reports = list(current.reports) if isinstance(current, CheckedCompilation) else []
@@ -261,7 +262,9 @@ def verify(
         if report.status == "REFUTED":
             raise VerificationError(report)
         reports.append(report)
-    return CheckedCompilation(result.module, result.witness, result.artifact_path, result.source, tuple(reports))
+    return CheckedCompilation(
+        result.module, result.witness, result.artifact_path, result.source, tuple(reports), artifact=result.artifact
+    )
 
 
 def _check_step(
@@ -285,25 +288,35 @@ def _check_step(
     available_backends = tuple(dict.fromkeys(backend_names))
 
     saved_path = result.artifact_path if isinstance(result, CompilationResult) else result
-    if saved_path is None:
+    if isinstance(result, CompilationResult) and saved_path is None and result.artifact is None:
         return VerificationReport(
             "UNSUPPORTED",
             "result has no compilation step artifact",
             None,
             available_backends=available_backends,
         )
-    artifact_path = str(saved_path)
+    artifact_path = str(saved_path) if saved_path is not None else None
     artifact_sha256 = None
     try:
-        artifact = load_artifact(saved_path)
+        artifact = result.read_artifact() if isinstance(result, CompilationResult) else load_artifact(result)
         artifact_sha256 = artifact.fingerprint()
         if isinstance(result, CompilationResult):
             if module_text(result.module) != artifact.target:
                 raise ArtifactError("result module differs from recorded target IR")
             if result.witness != artifact.witness:
                 raise ArtifactError("result witness differs from recorded witness")
-        source = parse_module(artifact.source)
-        target = parse_module(artifact.target)
+        if isinstance(result, CompilationResult) and saved_path is None and result.source is not None:
+            target = result.module
+            validate_module(target)
+            source = result.source.module
+            if module_text(source) == artifact.source:
+                validate_module(source)
+            else:
+                # A later edit to the source does not change the recorded step.
+                source = parse_module(artifact.source)
+        else:
+            source = parse_module(artifact.source)
+            target = parse_module(artifact.target)
     except Exception as exc:
         logger.debug("artifact %s rejected: %s", artifact_path, exc)
         return VerificationReport(

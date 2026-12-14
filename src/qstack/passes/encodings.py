@@ -1,6 +1,6 @@
-"""Replace each ``qec.encode`` with a Clifford encoder for its stabilizer code.
+"""Replace each ``qstack.encode`` with a Clifford encoder for its stabilizer code.
 
-For each input qubit ``%s`` of a ``qec.encode``, this pass emits:
+For each input qubit ``%s`` of a ``qstack.encode``, this pass emits:
 
 .. code-block:: text
 
@@ -21,8 +21,7 @@ from xdsl.dialects.builtin import ModuleOp
 
 from qstack.compilation import CompilationResult
 from qstack.dialect.cliffords import CxOp, HOp, SOp, ZOp
-from qstack.dialect.core import AllocOp
-from qstack.dialect.qec import EncodeOp
+from qstack.dialect.core import AllocOp, EncodeOp
 from qstack.encoding import encoder
 from qstack.passes.base import LoweringPass
 
@@ -30,7 +29,7 @@ _GATES = {"H": HOp, "S": SOp, "Z": ZOp, "CX": CxOp}
 
 
 class EncodingLowering(LoweringPass):
-    """Replace each ``qec.encode`` with fresh wires and the code's encoder on each input."""
+    """Replace each ``qstack.encode`` with fresh wires and the code's encoder on each input."""
 
     pass_id = "qstack.encodings"
 
@@ -59,5 +58,5 @@ class EncodingLowering(LoweringPass):
 
 
 def lower_encodings(result: ModuleOp | CompilationResult) -> CompilationResult:
-    """Return a fresh module with each ``qec.encode`` replaced by the code's encoder."""
+    """Return a fresh module with each ``qstack.encode`` replaced by the code's encoder."""
     return EncodingLowering().run(result)

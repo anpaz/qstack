@@ -214,9 +214,9 @@ def check_structural_rule(
         if rule.callee is not None or not rule.source.operations:
             return verdict("REFUTED", "gate rule requires a nonempty source and no callee")
         return _circuit_rule(rule, encoding)
-    if rule.kind == "identity_insertion":
+    if rule.kind == "insertion":
         if rule.callee is not None or rule.source.operations:
-            return verdict("REFUTED", "identity insertion requires an empty source and no callee")
+            return verdict("REFUTED", "insertion requires an empty source and no callee")
         return _circuit_rule(rule, encoding)
     if rule.kind == "unsupported":
         return verdict("UNSUPPORTED", "no rule verifier supports this rewrite shape")

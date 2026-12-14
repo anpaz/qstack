@@ -7,7 +7,8 @@ import pytest
 
 from qstack.compilation import module_text, parse_module
 from qstack.dialect.cliffords import ZOp
-from qstack.dialect.qec import EncodeOp, FactoryOp
+from qstack.dialect.core import EncodeOp
+from qstack.dialect.qec import FactoryOp
 from qstack.encoding import Encoding
 from qstack.passes import (
     SteaneLowering,
@@ -98,7 +99,7 @@ def test_each_factory_becomes_its_preparation_and_an_encode():
     assert module_text(parse_module(text)) == text
     expected = _names(before.module)
     assert expected.pop("qec.factory") == 4
-    expected.update({"magic.t_state": 4, "qec.encode": 4})
+    expected.update({"magic.t_state": 4, "qstack.encode": 4})
     assert _names(step.module) == expected
     for encode in (op for op in step.module.walk() if isinstance(op, EncodeOp)):
         assert encode.encoding == SteaneLowering.encoding
@@ -111,7 +112,7 @@ def test_each_encode_becomes_the_encoder_and_everything_else_is_copied():
     text = module_text(step.module)
     assert module_text(parse_module(text)) == text
     expected = _names(before.module)
-    assert expected.pop("qec.encode") == 4
+    assert expected.pop("qstack.encode") == 4
     gates = encodings.encoder(SteaneLowering.encoding)
     for _ in range(4):
         expected.update({"qstack.alloc": 6})
@@ -204,7 +205,7 @@ def test_a_factory_for_another_code_is_built_for_that_code():
     other = parse_module(text.replace('logical_z "+ZZZZZZZ"', 'logical_z "-ZZZZZZZ"'))
     factory_step = lower_factories(other)
     encoder_step = lower_encodings(factory_step)
-    assert not any(op.name in ("qec.factory", "qec.encode") for op in encoder_step.module.walk())
+    assert not any(op.name in ("qec.factory", "qstack.encode") for op in encoder_step.module.walk())
     assert _check_step(factory_step).status == "VERIFIED"
     assert _check_step(encoder_step).status == "VERIFIED"
 
@@ -222,7 +223,7 @@ def test_encoder_width_is_decided_by_each_plugin(tmp_path):
         def check(payload):
             # The rule names a code and no state, so every factory in the code shares it.
             assert payload["source"] == {
-                "name": "qec.encode",
+                "name": "qstack.encode",
                 "inputs": 1,
                 "encoding": payload["source"]["encoding"],
             }

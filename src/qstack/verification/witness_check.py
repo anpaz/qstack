@@ -14,8 +14,14 @@ from xdsl.parser import Parser
 from qstack.callbacks import resolve_callback
 from qstack.dialect.core import DecoderOp, KernelOp, SelectorOp
 from qstack.verification.model import Claim, Edge, Pattern, Rule, ValueRef, Witness
-from qstack.verification.patterns import extract_pattern, operation_sources
+from qstack.verification.patterns import SiteForm, extract_pattern, operation_sources, site_form
 from qstack.verification.plugins import Status
+
+CHECK_REFERENCES = False
+"""Extract every site, even one whose form equals its rule's reference, and fail if the two checks disagree.
+
+The tests turn this on, to catch a form that misses something its pattern records.
+"""
 
 
 class WitnessError(ValueError):
@@ -95,15 +101,13 @@ def _values(
     return tuple(side.value(ref) for edge_id in ids for ref in getattr(edges[edge_id], projection))
 
 
-def _pattern_at(
+def _site(
     claim: Claim,
     side: _KernelSide,
     edges: dict[str, Edge],
     projection: str,
-    sources: dict[str, set[str]],
-    *,
-    canonical: bool = True,
-) -> Pattern:
+) -> tuple[tuple[Operation, ...], tuple[SSAValue, ...], tuple[SSAValue, ...]]:
+    """A claim's operations and boundary values on one side, once its boundary is checked to cover them."""
     indices = getattr(claim, projection + "_ops")
     inputs = _values(claim, edges, side, projection, output=False)
     outputs = _values(claim, edges, side, projection, output=True)
@@ -117,12 +121,71 @@ def _pattern_at(
     _require(forwarded == declared_outputs - actual_outputs, f"{claim.id}: invalid {projection} forwarding")
     _require(not (actual_inputs & declared_outputs), f"{claim.id}: consumed {projection} input was forwarded")
     _require(not (actual_outputs & declared_inputs), f"{claim.id}: internal {projection} output is also an input")
+    return tuple(side.ops[index] for index in indices), inputs, outputs
+
+
+def _pattern_at(
+    claim: Claim,
+    side: _KernelSide,
+    edges: dict[str, Edge],
+    projection: str,
+    sources: dict[str, set[str]],
+) -> Pattern:
+    operations, inputs, outputs = _site(claim, side, edges, projection)
     try:
-        return extract_pattern(
-            tuple(side.ops[index] for index in indices), inputs, outputs, sources, canonical=canonical
-        )
+        return extract_pattern(operations, inputs, outputs, sources)
     except (TypeError, ValueError) as exc:
         raise WitnessError(f"{claim.id}: {projection} pattern: {exc}") from exc
+
+
+def _check_copy(
+    claim: Claim,
+    old_side: _KernelSide,
+    new_side: _KernelSide,
+    edges: dict[str, Edge],
+    old_hosts: dict[str, set[str]],
+    new_hosts: dict[str, set[str]],
+) -> None:
+    """Check that an identity claim's target operation copies its source operation along the claim's edges.
+
+    An identity rule pairs a pattern with itself, so a site instantiates it
+    on both sides exactly when its target operation is its source operation
+    on the partners of the source's operands and results: the same name,
+    properties, attributes, result types and callback sources.  This reads
+    the two operations directly instead of building both sites' patterns.
+    Under an encoding that widens qubits, a qubit's partner is a bundle, so
+    a copy of a qubit operation is refuted, as the identity rule requires.
+    """
+    _require(
+        len(claim.source_ops) == len(claim.target_ops) == 1, f"{claim.id}: an identity claim copies one operation"
+    )
+    old, new = old_side.ops[claim.source_ops[0]], new_side.ops[claim.target_ops[0]]
+    partner: dict[SSAValue, SSAValue] = {}
+    declared = {}
+    for direction, ids in (("input", claim.inputs), ("output", claim.outputs)):
+        values = []
+        for edge_id in ids:
+            edge = edges[edge_id]
+            _require(len(edge.target) == 1, f"{claim.id}: an identity claim copies scalar values")
+            value = old_side.value(edge.source[0])
+            partner[value] = new_side.value(edge.target[0])
+            values.append(value)
+        _require(len(set(values)) == len(values), f"{claim.id}: duplicate {direction} value")
+        declared[direction] = set(values)
+    _require(declared["input"] == set(old.operands), f"{claim.id}: inputs are not the copied operation's operands")
+    _require(declared["output"] == set(old.results), f"{claim.id}: outputs are not the copied operation's results")
+    _require(
+        old.name == new.name
+        and len(old.operands) == len(new.operands)
+        and len(old.results) == len(new.results)
+        and all(partner[value] is copy for value, copy in zip(old.operands, new.operands))
+        and all(partner[value] is copy for value, copy in zip(old.results, new.results))
+        and all(value.type == copy.type for value, copy in zip(old.results, new.results))
+        and old.properties == new.properties
+        and old.attributes == new.attributes
+        and operation_sources(old, old_hosts) == operation_sources(new, new_hosts),
+        f"{claim.id}: target site does not instantiate rule {claim.rule}: it does not copy the source site",
+    )
 
 
 def _introduced_selectors(rules) -> set[str]:
@@ -294,6 +357,33 @@ def check_witness_structure(
     _require(all(edge.kernel in source_kernels for edge in edges.values()), "edge names unknown kernel")
     source_hosts, target_hosts = _callback_sources(source_module), _callback_sources(target_module)
     pattern_hosts = _pattern_sources(source_module, target_module)
+    # For each rule and side, the form of the first site found to instantiate it.
+    references: dict[tuple[str, str], SiteForm] = {}
+
+    def instantiates(claim: Claim, side: _KernelSide, edges: dict[str, Edge], projection: str, hosts) -> None:
+        """Check that one side of a claim instantiates that side of its rule.
+
+        A site whose form equals the reference form of its rule's side has
+        the same pattern, so it is not extracted again.  Any other site is
+        extracted and compared with the rule, and the first one that matches
+        becomes the reference.
+        """
+        operations, inputs, outputs = _site(claim, side, edges, projection)
+        form = site_form(operations, inputs, outputs, hosts)
+        key = (claim.rule, projection)
+        matched = form is not None and references.get(key) == form
+        if matched and not CHECK_REFERENCES:
+            return
+        try:
+            actual = extract_pattern(operations, inputs, outputs, hosts)
+        except (TypeError, ValueError) as exc:
+            raise WitnessError(f"{claim.id}: {projection} pattern: {exc}") from exc
+        instance = actual == getattr(rules[claim.rule], projection)
+        if matched and not instance:
+            raise AssertionError(f"{claim.id}: {projection} site has its rule's reference form but not its pattern")
+        _require(instance, f"{claim.id}: {projection} site does not instantiate rule {claim.rule}")
+        if form is not None:
+            references.setdefault(key, form)
 
     def check_kernel(name: str, old_kernel: KernelOp) -> None:
         new_kernel = target_kernels[name]
@@ -335,6 +425,7 @@ def check_witness_structure(
             )
             producers.update(claim.outputs)
             consumers.update(claim.inputs)
+            copies = rules[claim.rule].kind == "identity"
             for projection, side, host_uses in (
                 ("source", old_side, source_hosts),
                 ("target", new_side, pattern_hosts),
@@ -344,12 +435,10 @@ def check_witness_structure(
                         index not in coverage[projection], f"@{name}: {projection} operation {index} covered twice"
                     )
                     coverage[projection][index] = claim
-                expected = getattr(rules[claim.rule], projection)
-                actual = _pattern_at(claim, side, local_edges, projection, host_uses)
-                _require(
-                    actual == expected,
-                    f"{claim.id}: {projection} site does not instantiate rule {claim.rule}",
-                )
+                if not copies:
+                    instantiates(claim, side, local_edges, projection, host_uses)
+            if copies:
+                _check_copy(claim, old_side, new_side, local_edges, source_hosts, pattern_hosts)
         for projection, side in (("source", old_side), ("target", new_side)):
             _require(
                 set(coverage[projection]) == set(range(len(side.ops))),

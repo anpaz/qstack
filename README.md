@@ -88,8 +88,9 @@ from qstack.verification import generate_docket
 generate_docket(step)
 ```
 
-To keep the IR, witness, and verdicts for later, use `step.save("step.json")`
-and `step.report.save("report.json")`. Recreate the same view with
+Compilation steps and their witnesses stay in memory by default. To write the
+IR, witness, and verdicts to disk, use `step.save("step.json")` and
+`step.report.save("report.json")`. Recreate the same view with
 `python -m qstack.verification.viewer step.json --report report.json`.
 
 ## Examples and design

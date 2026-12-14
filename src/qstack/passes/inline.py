@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from xdsl.dialects.builtin import ArrayAttr, ModuleOp, StringAttr
 from xdsl.ir import Block, Region
 
@@ -86,5 +88,5 @@ class InlineCalls:
         target = ModuleOp(target_ops, attributes=attributes, sym_name=source.properties.get("sym_name"))
         target.location = source.location
         validate_module(target)
-        witness = witness_from_replacements(source, target, replacements, encoding=Encoding.identity())
-        return CompilationResult.from_step(result, target, witness)
+        build_witness = partial(witness_from_replacements, source, target, replacements, encoding=Encoding.identity())
+        return CompilationResult.from_step(result, target, build_witness, validated=True)

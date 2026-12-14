@@ -57,7 +57,7 @@ def check_stim_compatible(module: ModuleOp) -> StimCompatibility:
     be constructed directly or rewritten by compiler passes.
     """
 
-    # A derived operation runs as its definition, and qec.encode as a Clifford encoder.
+    # A derived operation runs as its definition.
     pending = list(module.walk())
     while pending:
         op = pending.pop()

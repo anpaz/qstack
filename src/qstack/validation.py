@@ -27,7 +27,7 @@ from qstack.dialect.core import (
     SelectorOp,
     UnitaryGateOp,
 )
-from qstack.dialect.qec import EncodeOp
+from qstack.dialect.core import EncodeOp
 
 PASS_HISTORY_ATTR = "qstack.pass_history"
 
