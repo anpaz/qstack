@@ -26,9 +26,10 @@ python -m pip install .
 ### Optional verifiers
 
 qstack uses external verifier packages to check whether rewrites preserve a
-program’s behavior. It automatically discovers verifiers installed in the same
-Python environment as qstack. For the example below, install Quivalence from
-the repository root.
+program’s behavior. Each package provides a backend that checks rewrite rules,
+and qstack discovers the ones installed in its Python environment. For the
+example below, install any one of them; the install commands run from the
+repository root.
 
 | Verifier | What it checks | Install command |
 | --- | --- | --- |
@@ -60,36 +61,40 @@ print(step.status)                              # VERIFIED
 print(Machine(num_qubits=1).single_shot(step))  # [1]
 ```
 
-The frontend and passes check IR structure, types, and linearity automatically.
-Each pass also checks, with the installed rule backends, that its step
-preserved the program’s behavior under its declared encoding, and returns a
-`CheckedCompilation`: a result you compile further or run like any other, with
-one report per step in `step.reports`. Inspect `step.report.rules` for each
-rewrite of the last step, its verdict and the backends that checked it. A step
-can be `VERIFIED` or `UNSUPPORTED` (for instance, when no installed backend
-supports one of its rules), and `step.status` is the weakest along the chain; a
-`REFUTED` step raises `VerificationError`, whose `report` says why and whose
-`result` is the step. For `VERIFIED_MODULO_CLASSICAL_OBLIGATIONS`,
-`step.obligations` lists the conditions that remain, such as the parity a
-decoder must return.
+Every pass checks its own step before returning it. The frontend and passes
+check the IR’s structure, types, and linearity. The pass then gives each
+rewrite rule in its witness to the installed verifier backends, which check
+that the rule preserves the program’s behavior under the pass’s declared
+encoding. The pass returns a `CheckedCompilation`, which you compile further or
+run like any other result.
 
-The verifier does not depend on the compiler. `verify(step, backends=...)`
-checks every step that is still `UNSUPPORTED` again from scratch, against its
-recorded IR and witness, trying the given backends on the rules no backend has
-verified yet. It also checks a step loaded with `CompilationResult.load`.
+`step.status` is the weakest verdict of any step in the chain:
 
-Verdicts are cached by rule ID, backend, and version under `$XDG_CACHE_HOME/qstack`
-(default `~/.cache/qstack`). Use `verify(step, cache=False)` to check unsettled steps
-without the cache.
+- `VERIFIED`: every rule was verified.
+- `VERIFIED_MODULO_CLASSICAL_OBLIGATIONS`: the rules hold if the classical
+  callbacks meet the conditions listed in `step.obligations`, such as the
+  parity a decoder must return.
+- `UNSUPPORTED`: no installed backend could check one of the rules.
+
+If a backend refutes a rule, the pass raises `VerificationError` instead of
+returning. The error’s `report` says which rule failed and why, and its
+`result` is the refuted step. `step.reports` holds one report per step and
+`step.report` the last one, whose `rules` list each rewrite with its verdict
+and the backends that checked it.
+
+The verifier does not depend on the compiler. `verify(step)` checks every step
+that is not settled yet from scratch, against its recorded IR and witness.
+Pass `backends=` to try other backends on the rules that are still
+unsupported. Verdicts are cached by rule ID, backend, and backend version under
+`$XDG_CACHE_HOME/qstack` (default `~/.cache/qstack`); use
+`verify(step, cache=False)` to check without the cache.
 
 ## Inspect a compilation step
 
-Docket lets you select a rewrite in the kernel’s claim graph, compare its
-source and target patterns, and see where else the pass used it. With Graphviz
-(`dot`) on your path, export the step above and open `docket.html` in a browser.
-The docket renders the step's report and never verifies; for a step loaded
-from disk, run `verify` first. A refuted step renders too: the pass raises
-`VerificationError`, whose `result` is the step with its report.
+Docket renders a checked step as a web page. Select a rewrite in the kernel’s
+claim graph to compare its source and target patterns, see where else the
+pass used it, and read its verdict. With Graphviz (`dot`) on your path, write
+`docket.html` for the step above and open it in a browser.
 
 ```python
 from qstack.verification import generate_docket
@@ -97,15 +102,25 @@ from qstack.verification import generate_docket
 generate_docket(step)
 ```
 
-Compilation steps and their witnesses stay in memory by default. To write the
-IR and witness to disk, use `step.save("step.json")`, and to keep its verdicts,
-`step.report.save("report.json")`. `python -m qstack.verification.viewer step.json`
-checks the saved step again and renders it.
+Docket shows the verdicts the verifier already gave the step and never
+verifies anything itself. To render a refuted step, pass the `result` of its
+`VerificationError`.
+
+## Save a compilation step
+
+Steps and their witnesses stay in memory by default. `step.save("step.json")`
+writes the IR and the witness, and `CompilationResult.load("step.json")` reads
+them back without verdicts: run `verify` on the loaded step before rendering
+it, or render only its witness with `generate_docket(loaded, witness_only=True)`.
+`step.report.save("report.json")` keeps a record of the verdicts.
+
+From the command line, `python -m qstack.verification.viewer step.json` checks
+a saved step and renders it; `--witness-only` skips the check.
 
 ## Examples and design
 
 - Prepare a Bell pair, view its dataflow, and sample measurement outcomes. [Bell notebook](examples/0.bell.ipynb)
-- Follow one program through several compiler passes. [Compilation notebook](examples/5.compile.ipynb)
+- Follow one program through Clifford, H2, and Steane lowerings, see the verifier refuse a wrong repetition-code step, and build Shor’s code from two repetition codes. [Compilation notebook](examples/5.compile.ipynb)
 - Verify an encoding and inspect its decoder obligations. [Repetition-code notebook](examples/rep3_demo.ipynb)
 - Encode a Bell pair in an unrotated surface code, prepared by measuring its X checks, and execute its Atom IR. [Surface-code notebook](examples/8.surface-code.ipynb)
 - Explore the language, IR, and verification model. [QSTACKQASM](docs/QSTACKQASM-design.md) · [IR design](docs/DESIGN.md) · [Pass verification](docs/verification-design.md)
@@ -121,10 +136,10 @@ python -m pytest
 python -m build
 ```
 
-`python -m pytest` also runs the tests of each installed verifier in
-`verifiers/*/tests`, including its verdicts on the steps of qstack's passes.
-qstack's own tests in `tests/` need no verifier: the few that do need one are
-skipped when it is not installed.
+`python -m pytest` runs qstack’s tests in `tests/` and, for each installed
+verifier, its tests in `verifiers/*/tests`, which include its verdicts on the
+steps of qstack’s passes. The few qstack tests that need a verifier are skipped
+when it is not installed.
 
 For notebook use, run `python -m pip install -e '.[jupyter]'` and load
 the extension with `%load_ext qstack.jupyter`.
