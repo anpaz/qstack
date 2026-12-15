@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from importlib.metadata import PackageNotFoundError, version
@@ -11,7 +12,16 @@ from pathlib import Path
 from typing import Iterable, Literal, Sequence
 
 from qstack.callbacks import resolve_callback
-from qstack.compilation import ArtifactError, CompilationResult, load_artifact, module_text, parse_module
+from xdsl.dialects.builtin import ModuleOp
+
+from qstack.compilation import (
+    ArtifactError,
+    CompilationArtifact,
+    CompilationResult,
+    load_artifact,
+    module_text,
+    parse_module,
+)
 from qstack.validation import validate_module
 from qstack.verification.cache import cached_check, open_rule_cache
 from qstack.verification.instruments import selections, selector_table
@@ -28,7 +38,7 @@ from qstack.verification.plugins import (
     supports_rule,
 )
 from qstack.verification.rules import check_structural_rule, rule_id
-from qstack.verification.witness_check import KernelResult, WitnessError, check_witness_structure
+from qstack.verification.witness_check import KernelResult, WitnessError, _callback_sources, check_witness_structure
 
 logger = logging.getLogger("qstack.verification")
 StepStatus = Status | Literal["VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"]
@@ -190,28 +200,52 @@ class VerificationReport:
 
 
 class VerificationError(Exception):
-    """A step of a compilation was refuted; ``report`` says why."""
+    """A step of a compilation was refuted.
 
-    def __init__(self, report: VerificationReport):
+    ``report`` says why.  ``result`` is the refuted step, a
+    :class:`CheckedCompilation` whose last report is ``report``, to inspect or
+    render with :func:`~qstack.verification.generate_docket`.
+    """
+
+    def __init__(self, report: VerificationReport, result: CheckedCompilation | None = None):
         super().__init__(f"compilation step refuted: {report.detail}")
         self.report = report
+        self.result = result
 
 
-_STRENGTH = {"UNSUPPORTED": 0, "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS": 1, "VERIFIED": 2}
+_STRENGTH = {"REFUTED": -1, "UNSUPPORTED": 0, "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS": 1, "VERIFIED": 2}
 
 
 @dataclass(frozen=True)
 class CheckedCompilation(CompilationResult):
-    """A compilation result whose every step was checked, none refuted.
+    """A compilation result whose every step was checked.
 
-    It compiles and runs like any result.  ``reports`` holds one report per
-    step, oldest first; ``status`` is the weakest along the chain, since the
-    program is only as verified as its least verified step.  A program that
-    entered the pipeline and was never compiled has no reports and is
-    ``VERIFIED``: it is its own source.
+    Every compiler pass returns one, and none of its steps is refuted: a
+    refuted step is only ever the ``result`` of a :class:`VerificationError`.  It compiles and runs like any result.
+    ``reports`` holds one report per step, oldest first; ``status`` is the
+    weakest along the chain, since the program is only as verified as its
+    least verified step.  A program that entered the pipeline and was never
+    compiled has no reports and is ``VERIFIED``: it is its own source.
+
+    Only the verifier makes one.  A copy made with :func:`dataclasses.replace`
+    is no longer known to match its reports, so :func:`verify` checks it again.
     """
 
     reports: tuple[VerificationReport, ...] = field(default=(), repr=False)
+    _sealed: bool = field(default=False, init=False, compare=False, repr=False)
+
+    @classmethod
+    def _seal(cls, result: CompilationResult, reports: Sequence[VerificationReport]) -> CheckedCompilation:
+        checked = cls(
+            result.module,
+            result.witness,
+            result.artifact_path,
+            result.source,
+            tuple(reports),
+            artifact=result.artifact,
+        )
+        object.__setattr__(checked, "_sealed", True)
+        return checked
 
     @property
     def report(self) -> VerificationReport | None:
@@ -231,6 +265,19 @@ class CheckedCompilation(CompilationResult):
                 found.extend(obligation for obligation in rule.obligations if obligation not in found)
         return tuple(found)
 
+    def save(self, path: str | Path) -> CheckedCompilation:
+        """Write the step artifact; the saved result keeps its reports."""
+        saved = super().save(path)
+        object.__setattr__(saved, "_sealed", self._sealed)
+        return saved
+
+
+def _own_report(step: CompilationResult) -> VerificationReport | None:
+    """The report the verifier gave this step, if it is a result the verifier made."""
+    if isinstance(step, CheckedCompilation) and step._sealed:
+        return step.report
+    return None
+
 
 def verify(
     result: CompilationResult,
@@ -238,33 +285,95 @@ def verify(
     backends: Sequence[RuleBackend] | None = None,
     cache: bool = True,
 ) -> CheckedCompilation:
-    """Check every step of a compilation not checked yet, oldest first.
+    """Check every step of a compilation that is not settled yet, oldest first.
+
+    A step is settled when the verifier already gave it a verdict other than
+    ``UNSUPPORTED``; a step it refuted raises again.  Every other step is checked from scratch against its
+    recorded artifact, with ``backends`` (by default, the installed ones),
+    keeping the rules a backend verified before.  So calling ``verify`` again
+    with a new backend tries it on what is still unsupported.
 
     Returns the result as a :class:`CheckedCompilation`, to compile further or
     run.  A step that cannot be checked leaves the result ``UNSUPPORTED``;
     a refuted step raises :class:`VerificationError` with its report.
-    Compiling from a checked result and verifying again checks only the new
-    steps.  For IR validation, use :func:`qstack.validation.validate_module`.
+    For IR validation, use :func:`qstack.validation.validate_module`.
     """
     if not isinstance(result, CompilationResult):
         raise TypeError("verify takes a compilation result; load a saved step with CompilationResult.load")
-    if isinstance(result, CheckedCompilation):
-        return result
-    pending: list[CompilationResult] = []
-    current: CompilationResult | None = result
-    while current is not None and not isinstance(current, CheckedCompilation):
-        if current.artifact is not None or current.artifact_path is not None:
-            pending.append(current)
-        current = current.source
-    reports = list(current.reports) if isinstance(current, CheckedCompilation) else []
-    for step in reversed(pending):
-        report = _check_step(step, backends=backends, cache=cache)
+    reports: list[VerificationReport] = []
+    checked_any = False
+    for step in _steps(result):
+        prior = _own_report(step)
+        if prior is not None and prior.status == "REFUTED":
+            raise VerificationError(prior, step)
+        if prior is not None and prior.status != "UNSUPPORTED":
+            reports.append(prior)
+            continue
+        report = _check_step(step, backends=backends, cache=cache, prior=prior)
         if report.status == "REFUTED":
-            raise VerificationError(report)
+            raise VerificationError(report, CheckedCompilation._seal(step, (*reports, report)))
         reports.append(report)
-    return CheckedCompilation(
-        result.module, result.witness, result.artifact_path, result.source, tuple(reports), artifact=result.artifact
-    )
+        checked_any = True
+    if not checked_any and isinstance(result, CheckedCompilation) and result._sealed:
+        return result
+    return CheckedCompilation._seal(result, reports)
+
+
+def check_new_step(step: CompilationResult) -> CheckedCompilation:
+    """Check the step a compiler pass just recorded, with the installed backends.
+
+    This is :func:`verify` run on a step the moment it is recorded.  The
+    verifier still checks the witness and every rule; it only skips comparing
+    the modules with the artifact's text, which was printed from these very
+    modules in the same call.  Earlier steps the verifier already checked are
+    not checked again, even if unsupported: call :func:`verify` for that.
+    """
+    source = step.source
+    if source is None:
+        earlier: tuple[VerificationReport, ...] = ()
+    elif isinstance(source, CheckedCompilation) and source._sealed and source.status != "REFUTED":
+        earlier = source.reports
+    else:
+        earlier = verify(source).reports
+    report = _check_step(step, fresh=True)
+    checked = CheckedCompilation._seal(step, (*earlier, report))
+    if report.status == "REFUTED":
+        raise VerificationError(report, checked)
+    return checked
+
+
+def _steps(result: CompilationResult) -> list[CompilationResult]:
+    """The recorded steps that led to a result, oldest first."""
+    steps = []
+    current: CompilationResult | None = result
+    while current is not None:
+        if current.artifact is not None or current.artifact_path is not None:
+            steps.append(current)
+        current = current.source
+    return steps[::-1]
+
+
+def _step_modules(
+    result: CompilationResult | str | Path, artifact: CompilationArtifact, saved_path: str | Path | None
+) -> tuple[ModuleOp, ModuleOp]:
+    """The source and target modules to check against an artifact, after comparing a result with its text."""
+    if not isinstance(result, CompilationResult):
+        return parse_module(artifact.source), parse_module(artifact.target)
+    if module_text(result.module) != artifact.target:
+        raise ArtifactError("result module differs from recorded target IR")
+    if result.witness != artifact.witness:
+        raise ArtifactError("result witness differs from recorded witness")
+    if saved_path is not None or result.source is None:
+        return parse_module(artifact.source), parse_module(artifact.target)
+    target = result.module
+    validate_module(target)
+    source = result.source.module
+    if module_text(source) == artifact.source:
+        validate_module(source)
+    else:
+        # A later edit to the source does not change the recorded step.
+        source = parse_module(artifact.source)
+    return source, target
 
 
 def _check_step(
@@ -272,13 +381,22 @@ def _check_step(
     *,
     backends: Sequence[RuleBackend] | None = None,
     cache: bool = True,
+    fresh: bool = False,
+    prior: VerificationReport | None = None,
 ) -> VerificationReport:
     """Check one compilation step, or a saved one, against its witness, and never raise.
 
     Kernel verdicts describe claim-graph structure and expansion. Rule verdicts
     describe the local semantics checks, and the overall verdict applies to
     the whole step. The report records installed backends and any explicit
-    backends supplied for this run.  :func:`verify` and the docket use it.
+    backends supplied for this run.  :func:`verify` uses it.
+
+    ``fresh`` is for a step recorded in this same call: its artifact text was
+    printed from its modules, so they are not compared again, and its source
+    is not validated again if the verifier already checked the step that made
+    it.  ``prior`` is an earlier report on the same artifact: a rule a backend
+    verified there is not sent to a backend again, though its structural
+    check still runs.
     """
     installed = installed_rule_backends()
     configured = installed if backends is None else tuple(backends)
@@ -298,25 +416,20 @@ def _check_step(
     artifact_path = str(saved_path) if saved_path is not None else None
     artifact_sha256 = None
     try:
-        artifact = result.read_artifact() if isinstance(result, CompilationResult) else load_artifact(result)
-        artifact_sha256 = artifact.fingerprint()
-        if isinstance(result, CompilationResult):
-            if module_text(result.module) != artifact.target:
-                raise ArtifactError("result module differs from recorded target IR")
-            if result.witness != artifact.witness:
-                raise ArtifactError("result witness differs from recorded witness")
-        if isinstance(result, CompilationResult) and saved_path is None and result.source is not None:
+        if fresh:
+            if not isinstance(result, CompilationResult) or result.artifact is None or result.source is None:
+                raise ValueError("only a step recorded in memory from its source can be checked fresh")
+            artifact = result.artifact
+            artifact_sha256 = artifact.fingerprint()
             target = result.module
             validate_module(target)
             source = result.source.module
-            if module_text(source) == artifact.source:
+            if _own_report(result.source) is None:
                 validate_module(source)
-            else:
-                # A later edit to the source does not change the recorded step.
-                source = parse_module(artifact.source)
         else:
-            source = parse_module(artifact.source)
-            target = parse_module(artifact.target)
+            artifact = result.read_artifact() if isinstance(result, CompilationResult) else load_artifact(result)
+            artifact_sha256 = artifact.fingerprint()
+            source, target = _step_modules(result, artifact, saved_path)
     except Exception as exc:
         logger.debug("artifact %s rejected: %s", artifact_path, exc)
         return VerificationReport(
@@ -335,8 +448,17 @@ def _check_step(
             available_backends=available_backends,
         )
     kernels: list[KernelResult] = []
+    # The callbacks each kernel reaches, found once per module for every check of this step.
+    source_hosts, target_hosts = _callback_sources(source), _callback_sources(target)
     try:
-        check_witness_structure(source, target, artifact.witness, record_kernel=kernels.append)
+        check_witness_structure(
+            source,
+            target,
+            artifact.witness,
+            record_kernel=kernels.append,
+            source_hosts=source_hosts,
+            target_hosts=target_hosts,
+        )
     except WitnessError as exc:
         logger.debug("artifact %s witness structure refuted: %s", artifact_path, exc)
         return VerificationReport(
@@ -365,20 +487,40 @@ def _check_step(
         structural_version = version("qstack")
     except PackageNotFoundError:
         structural_version = None
+    # A rule a backend verified in an earlier report on this same artifact keeps its verdict.
+    verified_before = (
+        {item.rule: item for item in prior.rules if item.status == "VERIFIED"}
+        if prior is not None and prior.artifact_sha256 == artifact_sha256
+        else {}
+    )
+    sites_by_rule: dict[str, list[str]] = defaultdict(list)
+    for claim in artifact.witness.claims:
+        sites_by_rule[claim.rule].append(claim.id)
     with open_rule_cache(cache) as db:
         for rule in artifact.witness.rules:
-            sites = tuple(claim.id for claim in artifact.witness.claims if claim.rule == rule.id)
-            structural_check = partial(check_structural_rule, rule, source, target, encoding)
+            sites = tuple(sites_by_rule[rule.id])
+            structural_check = partial(
+                check_structural_rule,
+                rule,
+                source,
+                target,
+                encoding,
+                source_hosts=source_hosts,
+                target_hosts=target_hosts,
+            )
             if rule.kind == "identity":
                 checked_rule = cached_check(
-                    db, rule_id(rule, source, target, encoding), "structural", structural_version, structural_check
+                    db, rule_id(rule, encoding), "structural", structural_version, structural_check
                 )
             else:
                 checked_rule = structural_check()
             if isinstance(checked_rule, RuleResult):
                 outcome, attempts = checked_rule, [BackendAttempt.from_result(checked_rule)]
+            elif rule.id in verified_before:
+                results.append(verified_before[rule.id])
+                continue
             else:
-                identifier = rule_id(rule, source, target, encoding, projected=checked_rule)
+                identifier = rule_id(rule, encoding, projected=checked_rule)
                 outcome, attempts = _check_with_backends(
                     checked_rule, rule.kind, configured, encoding_kind, db, identifier
                 )

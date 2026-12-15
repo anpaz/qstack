@@ -49,6 +49,8 @@ include = ["qstack*"]
 "qstack.verification" = ["viewer.html"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "verifiers/pauliverse/tests", "verifiers/qcec/tests", "verifiers/quivalence/tests"]
+# The verifiers' tests through qstack import tests.support from the repository root.
+pythonpath = ["."]
 python_files = ["test_*.py"]
 norecursedirs = ["qstack.v0"]

@@ -107,7 +107,8 @@ def witness_from_replacements(
     introduced_kernels = tuple(name for name in target_kernels if name not in source_kernels)
 
     all_claims: list[Claim] = []
-    source_hosts, target_hosts = _callback_sources(source), _pattern_sources(source, target)
+    source_hosts = _callback_sources(source)
+    target_hosts = _pattern_sources(source, target)
     all_edges: list[Edge] = []
     all_boundaries: list[KernelBoundary] = []
     all_rules: dict[Rule, Rule] = {}
@@ -134,7 +135,7 @@ def witness_from_replacements(
             case_tags = _case_tags(replacement)
             rule = Rule("", old_pattern, new_pattern, kind, callee, case_tags, replacement.decoder_premise)
         if rule not in all_rules:
-            all_rules[rule] = replace(rule, id=rule_id(rule, source, target, encoding))
+            all_rules[rule] = replace(rule, id=rule_id(rule, encoding))
         return all_rules[rule]
 
     # The rule of each replacement already derived, by its kind, site forms, tags and premise.

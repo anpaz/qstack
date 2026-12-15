@@ -7,6 +7,7 @@ from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
 from qstack.validation import validate_module
 from qstack.verification import verify
+from tests.support import UnitaryBackend
 
 _TOY_BELL = """
 QSTACKQASM 0.1;
@@ -85,7 +86,7 @@ def test_compiled_module_still_verifies_and_runs() -> None:
 def test_skew_lowers_to_h_s_t_h_and_verifies() -> None:
     result = lower_toy_to_clifford_t(lower(parse(_TOY_SKEW)))
     assert _gate_names(result.module) == ["cliffords.h", "cliffords.s", "magic.t", "cliffords.h"]
-    assert verify(result).status == "VERIFIED"
+    assert verify(result, backends=(UnitaryBackend(),)).status == "VERIFIED"
 
 
 def test_skew_reads_one_with_probability_sin_squared_3pi_over_8() -> None:

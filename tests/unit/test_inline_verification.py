@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+import pytest
+
 from xdsl.dialects.builtin import ModuleOp
 from xdsl.ir import Block, Region
 
@@ -12,7 +14,7 @@ from qstack.dialect.core import AllocOp, CallOp, DecodeOp, DecoderOp, KernelOp, 
 from qstack.passes import inline
 from qstack.passes.contracts import Replacement
 from qstack.passes.inline import InlineCalls
-from qstack.verification.verifier import _check_step
+from qstack.verification.verifier import VerificationError, _check_step
 
 
 def _main_block():
@@ -144,9 +146,10 @@ def test_the_pass_names_the_rule_and_the_rule_check_decides(monkeypatch):
         return Replacement(*args, kind="identity" if kind == "inline" else kind, **kwargs)
 
     monkeypatch.setattr(inline, "Replacement", misnamed)
-    result = InlineCalls().run(_program())
+    with pytest.raises(VerificationError) as error:
+        InlineCalls().run(_program())
+    result, report = error.value.result, error.value.report
     (rule,) = (rule for rule in result.witness.rules if rule.source.operations[0].name == "qstack.call")
     assert rule.kind == "identity"
-    report = _check_step(result, backends=())
     assert report.status == "REFUTED"
     assert "an identity claim copies one operation" in report.detail

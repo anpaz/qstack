@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
@@ -10,7 +12,7 @@ from typing import Any, TypeAlias, cast
 from xdsl.dialects.builtin import ArrayAttr, ModuleOp, StringAttr
 from xdsl.ir import Block, Operation, Region, SSAValue
 
-from qstack.compilation import ArtifactError, CompilationResult, module_text
+from qstack.compilation import CompilationResult, module_text
 from qstack.encoding import Encoding
 from qstack.dialect import QubitType
 from qstack.dialect.core import (
@@ -36,7 +38,49 @@ from .checks import (
 from qstack.passes.contracts import KernelSignature, Qubit, QubitGroup, Replacement
 from qstack.validation import PASS_HISTORY_ATTR, validate_module
 from qstack.verification.builder import witness_from_replacements
+from qstack.verification.verifier import (
+    CheckedCompilation,
+    VerificationError,
+    VerificationReport,
+    check_new_step,
+)
 from qstack.verification.model import RuleKind
+
+logger = logging.getLogger("qstack.passes")
+
+_SOUND = ("VERIFIED", "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS")
+
+
+def check_step(pass_id: str, step: CompilationResult, started: float) -> CheckedCompilation:
+    """Check the step a pass just recorded, and log its verdict and how long it took.
+
+    ``started`` is the :func:`time.perf_counter` reading when the pass began.
+    The ``qstack.passes`` logger gets one INFO line per step: the verdict, the
+    number of rules, the time to compile the step and the time to check it.
+    A refuted step is logged before :class:`VerificationError` propagates.
+    """
+    compiled = time.perf_counter()
+    try:
+        checked = check_new_step(step)
+    except VerificationError as error:
+        _log_step(pass_id, error.report, compiled - started, time.perf_counter() - compiled)
+        raise
+    assert checked.report is not None
+    _log_step(pass_id, checked.report, compiled - started, time.perf_counter() - compiled)
+    return checked
+
+
+def _log_step(pass_id: str, report: VerificationReport, compiling: float, checking: float) -> None:
+    detail = "" if report.status in _SOUND else f"  ({report.detail})"
+    logger.info(
+        "%-34s %-37s %3d rules  compile %6.2fs  verify %6.2fs%s",
+        pass_id,
+        report.status,
+        len(report.rules),
+        compiling,
+        checking,
+        detail,
+    )
 
 
 class PassError(Exception):
@@ -120,14 +164,24 @@ class LoweringPass:
     encoding = Encoding.identity()
     pass_id: str | None = None
 
-    def run(self, result: ModuleOp | CompilationResult) -> CompilationResult:
-        """Transform a module or prior result and record this step and its witness."""
+    def run(self, result: ModuleOp | CompilationResult) -> CheckedCompilation:
+        """Transform a module or prior result, record this step and its witness, and check it.
+
+        Returns the step as a :class:`CheckedCompilation`, ``UNSUPPORTED`` when
+        no installed rule backend can check it.  A refuted step raises
+        :class:`~qstack.verification.VerificationError`.
+        """
+        started = time.perf_counter()
         if isinstance(result, ModuleOp):
             result = CompilationResult.from_module(result)
         module = result.module
-        validate_module(module)
-        # The previous step recorded the text of the module it returned.
-        source_snapshot = result.artifact.target if result.artifact is not None else module_text(module)
+        if result.artifact is not None:
+            # The previous step validated and printed the module it returned;
+            # the step records the source only if it still prints the same.
+            source_snapshot = result.artifact.target
+        else:
+            validate_module(module)
+            source_snapshot = module_text(module)
 
         context = self.prepare_run(module)
 
@@ -158,16 +212,13 @@ class LoweringPass:
         )
         output.location = module.location
         validate_module(output)
-        source_ir = module_text(module)
-        if source_ir != source_snapshot:
-            if result.artifact is not None:
-                raise ArtifactError("source module differs from the target IR its step recorded")
-            raise ArtifactError("compiler mutated its source module")
-        target_ir = module_text(output)
-        build_witness = partial(witness_from_replacements, module, output, context.replacements, encoding=self.encoding)
-        return CompilationResult.from_step(
-            result, output, build_witness, source_ir=source_ir, target_ir=target_ir, validated=True
+        build_witness = partial(
+            witness_from_replacements, module, output, context.replacements, encoding=self.encoding
         )
+        step = CompilationResult.from_step(
+            result, output, build_witness, source_snapshot=source_snapshot, validated=True
+        )
+        return check_step(self.pass_id or type(self).__name__, step, started)
 
     def prepare_run(self, module: ModuleOp) -> LoweringContext:
         """Analyze the source module and create this invocation's run context."""

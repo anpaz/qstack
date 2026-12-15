@@ -23,13 +23,16 @@ from qstack.verification.witness_check import _callback_sources
 
 def rule_id(
     rule: Rule,
-    source: ModuleOp,
-    target: ModuleOp,
     encoding: Encoding,
     *,
     projected: CircuitRule | InstrumentRule | None = None,
 ) -> str:
-    """Identify the witness definition and any projected instrument it asks a backend to check."""
+    """Identify the witness definition and any projected instrument it asks a backend to check.
+
+    Without ``projected``, this names a rule within its witness: two rules
+    with the same definition are the same rule.  The verifier passes the
+    projection it built to key the semantic cache.
+    """
     definition = {
         "kind": rule.kind,
         "callee": rule.callee,
@@ -46,17 +49,10 @@ def rule_id(
     # The helpers and case kernels of a preparation or a fixup, and the definitions
     # they unfold, come from the IR and the dialects, not the patterns. Include
     # them in the semantic cache key.
-    if rule.kind in ("fixup", "preparation"):
-        if projected is None:
-            try:
-                projected = project_instrument(rule, source, target, encoding)
-            except (ValueError, KeyError):
-                # The witness still records a definition that structural verification can reject.
-                pass
-        if projected is not None:
-            instrument = asdict(projected)
-            del instrument["id"]
-            definition["instrument"] = instrument
+    if rule.kind in ("fixup", "preparation") and projected is not None:
+        instrument = asdict(projected)
+        del instrument["id"]
+        definition["instrument"] = instrument
     payload = json.dumps(definition, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return "rule-" + sha256(payload.encode("utf-8")).hexdigest()
 
@@ -192,8 +188,15 @@ def check_structural_rule(
     source: ModuleOp,
     target: ModuleOp,
     encoding: Encoding,
+    *,
+    source_hosts: dict[str, set[str]] | None = None,
+    target_hosts: dict[str, set[str]] | None = None,
 ) -> RuleResult | CircuitRule | InstrumentRule:
-    """Check syntactic rules and project semantic rules for a backend."""
+    """Check syntactic rules and project semantic rules for a backend.
+
+    ``source_hosts`` and ``target_hosts`` are each module's
+    :func:`_callback_sources`, when the caller has already found them.
+    """
 
     def verdict(status, detail):
         return RuleResult(rule.id, "structural", status, detail)
@@ -224,7 +227,7 @@ def check_structural_rule(
         return _unfold(rule, encoding)
     if rule.kind in ("preparation", "measurement", "encoder", "fixup"):
         try:
-            return project_instrument(rule, source, target, encoding)
+            return project_instrument(rule, source, target, encoding, target_hosts=target_hosts)
         except UnsupportedInstrument as exc:
             return verdict("UNSUPPORTED", str(exc))
         except (ValueError, KeyError) as exc:
@@ -262,7 +265,9 @@ def check_structural_rule(
         ):
             return verdict("REFUTED", "inline source does not match the callee's call interface")
         body = tuple(callee.body.block.ops)
-        expected = extract_pattern(body[:-1], callee.body.block.args, body[-1].operands, _callback_sources(source))
+        if source_hosts is None:
+            source_hosts = _callback_sources(source)
+        expected = extract_pattern(body[:-1], callee.body.block.args, body[-1].operands, source_hosts)
         if rule.target != expected:
             return verdict("REFUTED", "inline target is not an exact copy of the source callee")
         return verdict("VERIFIED", "exact source-callee graph substitution")

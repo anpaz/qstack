@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import time
 from functools import partial
 
 from xdsl.dialects.builtin import ArrayAttr, ModuleOp, StringAttr
 from xdsl.ir import Block, Region
 
-from qstack.compilation import CompilationResult
+from qstack.compilation import CompilationResult, module_text
 from qstack.dialect.core import CallOp, KernelOp
 from qstack.encoding import Encoding
+from qstack.passes.base import check_step
 from qstack.passes.contracts import Replacement
 from qstack.validation import PASS_HISTORY_ATTR, validate_module
 from qstack.verification.builder import witness_from_replacements
+from qstack.verification.verifier import CheckedCompilation
 
 
 class InlineCalls:
@@ -28,11 +31,17 @@ class InlineCalls:
     def __init__(self, callees: set[str] | None = None):
         self.callees = None if callees is None else frozenset(callees)
 
-    def run(self, result: ModuleOp | CompilationResult) -> CompilationResult:
+    def run(self, result: ModuleOp | CompilationResult) -> CheckedCompilation:
+        started = time.perf_counter()
         if isinstance(result, ModuleOp):
             result = CompilationResult.from_module(result)
         source = result.module
-        validate_module(source)
+        if result.artifact is not None:
+            # The previous step validated and printed the module it returned.
+            source_snapshot = result.artifact.target
+        else:
+            validate_module(source)
+            source_snapshot = module_text(source)
         kernels = {op.sym_name.data: op for op in source.body.ops if isinstance(op, KernelOp)}
         replacements = {}
         target_ops = []
@@ -89,4 +98,7 @@ class InlineCalls:
         target.location = source.location
         validate_module(target)
         build_witness = partial(witness_from_replacements, source, target, replacements, encoding=Encoding.identity())
-        return CompilationResult.from_step(result, target, build_witness, validated=True)
+        step = CompilationResult.from_step(
+            result, target, build_witness, source_snapshot=source_snapshot, validated=True
+        )
+        return check_step(self.pass_id, step, started)

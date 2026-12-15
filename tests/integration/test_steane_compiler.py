@@ -11,7 +11,7 @@ from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
 from qstack.validation import validate_module
-from qstack.verification import VerificationReport, installed_rule_backends
+from qstack.verification import VerificationError, installed_rule_backends
 from qstack.verification.model import CaseTag
 from qstack.verification.verifier import _check_step
 
@@ -75,50 +75,6 @@ def test_steane_witness_records_fixups_and_introduced_kernels(tmp_path) -> None:
     assert "introduced kernels do not match the target" in report.detail
 
 
-@pytest.mark.parametrize("gate", ["x q[0];", "h q[0];", "z q[0];", "s q[0];", "cx q[0],q[1];"])
-def test_steane_verifies_every_check_round(tmp_path, gate):
-    if not any(backend.name == "pauliverse" for backend in installed_rule_backends()):
-        pytest.skip("install ./verifiers/pauliverse")
-    source = lower(parse(f"""QSTACKQASM 0.1;
-include "qstack/cliffords.inc";
-qubit[2] q; bit[2] c;
-{gate} measure q[0] -> c[0]; measure q[1] -> c[1];"""))
-    step = lower_steane(inject_syndrome_extraction(source), CallbackRegistry())
-    report = _check_step(step)
-    assert report.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
-    verdicts = {item.rule: item for item in report.rules}
-    assert all(verdicts[rule.id].status == "VERIFIED" for rule in step.witness.rules)
-    by_op = {
-        rule.source.operations[0].name: verdicts[rule.id] for rule in step.witness.rules if rule.source.operations
-    }
-    assert by_op[f"cliffords.{gate.split()[0]}"].backend == "pauliverse"
-
-    # Each check has its own claim, whose select runs the destabilizer when the check gives 1.
-    rounds = [verdicts[rule.id] for rule in step.witness.rules if rule.kind == "fixup"]
-    assert len(rounds) == 6
-    for fixup in rounds:
-        assert fixup.backend == "pauliverse"
-        (selector,) = fixup.obligations
-        assert (selector.kind, selector.symbol, selector.outcomes) == (
-            "selector",
-            "steane.2:fix_check",
-            {"0": "done", "1": "fixup"},
-        )
-        assert {case.label: case.detail for case in fixup.cases} == {
-            "done": "keeps the logical action when bit 0 is 0",
-            "fixup": "keeps the logical action when bit 0 is 1",
-        }
-    assert all(kernel.status == "VERIFIED" for kernel in report.kernels)
-
-    # The decoder's obligation is its premise about logical Z, not a table.
-    (measurement,) = (verdicts[rule.id] for rule in step.witness.rules if rule.kind == "measurement")
-    (decoder,) = measurement.obligations
-    assert (decoder.kind, decoder.outcomes, decoder.logical_z) == ("decoder", {}, "+ZZZZZZZ")
-    assert decoder.stabilizers == ("+ZZIZZII", "+ZIZZIZI", "+IZZZIIZ")
-    report.save(tmp_path / "report.json")
-    assert VerificationReport.load(tmp_path / "report.json") == report
-
-
 def test_the_steane_decoder_meets_its_premise() -> None:
     # On every word with even parity under the Z checks, the decoder returns the parity of all seven bits.
     for bits in product((0, 1), repeat=7):
@@ -144,8 +100,9 @@ def test_steane_refutes_s_on_each_qubit_alone(monkeypatch) -> None:
     source = lower(parse("""QSTACKQASM 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c; s q[0]; measure q[0] -> c[0];"""))
-    report = _check_step(lower_steane(source, CallbackRegistry()))
-    assert report.status == "REFUTED"
+    with pytest.raises(VerificationError) as error:
+        lower_steane(source, CallbackRegistry())
+    assert error.value.report.status == "REFUTED"
 
 
 def test_steane_decoder_corrects_one_bit_fault() -> None:

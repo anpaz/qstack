@@ -224,7 +224,9 @@ def _existing_sources(module: ModuleOp) -> set[str]:
     return {resolve_callback(name).source for name in _declarations(module)}
 
 
-def _pattern_sources(source_module: ModuleOp, target_module: ModuleOp) -> dict[str, set[str]]:
+def _pattern_sources(
+    source_module: ModuleOp, target_module: ModuleOp, target_hosts: dict[str, set[str]] | None = None
+) -> dict[str, set[str]]:
     """The callback sources each target kernel reaches, as target patterns list them.
 
     A source the pass introduces has no uses in the source module, so there is
@@ -234,7 +236,9 @@ def _pattern_sources(source_module: ModuleOp, target_module: ModuleOp) -> dict[s
     source from the target module instead.
     """
     existing = _existing_sources(source_module)
-    return {name: used & existing for name, used in _callback_sources(target_module).items()}
+    if target_hosts is None:
+        target_hosts = _callback_sources(target_module)
+    return {name: used & existing for name, used in target_hosts.items()}
 
 
 def _host_sequence(
@@ -312,8 +316,14 @@ def check_witness_structure(
     witness: Witness,
     *,
     record_kernel: Callable[[KernelResult], None] | None = None,
+    source_hosts: dict[str, set[str]] | None = None,
+    target_hosts: dict[str, set[str]] | None = None,
 ) -> None:
-    """Check coverage, bindings, and graph expansions independently of rules."""
+    """Check coverage, bindings, and graph expansions independently of rules.
+
+    ``source_hosts`` and ``target_hosts`` are each module's
+    :func:`_callback_sources`, when the caller has already found them.
+    """
     encoding = witness.encoding
     encoded = not encoding.is_identity
 
@@ -355,8 +365,11 @@ def check_witness_structure(
     )
     _require(all(claim.kernel in source_kernels for claim in claims.values()), "claim names unknown kernel")
     _require(all(edge.kernel in source_kernels for edge in edges.values()), "edge names unknown kernel")
-    source_hosts, target_hosts = _callback_sources(source_module), _callback_sources(target_module)
-    pattern_hosts = _pattern_sources(source_module, target_module)
+    if source_hosts is None:
+        source_hosts = _callback_sources(source_module)
+    if target_hosts is None:
+        target_hosts = _callback_sources(target_module)
+    pattern_hosts = _pattern_sources(source_module, target_module, target_hosts)
     # For each rule and side, the form of the first site found to instantiate it.
     references: dict[tuple[str, str], SiteForm] = {}
 

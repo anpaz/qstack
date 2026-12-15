@@ -135,7 +135,7 @@ def test_module_verifier_rejects_malformed_pass_history(history) -> None:
 
 
 def test_lowering_preserves_kernel_and_callback_metadata() -> None:
-    source = ToyToCliffordTLowering().run(_toy("mix q[0];"))
+    source = ToyToCliffordTLowering().run(_toy("flip q[0];"))
     main = next(op for op in source.body.ops if isinstance(op, KernelOp))
     main.attributes["marker"] = StringAttr("kernel")
     declaration = DecoderOp("existing.1:decode", 1)

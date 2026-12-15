@@ -158,16 +158,16 @@ class CompilationResult:
         witness: Witness | Callable[[tuple[str, str]], Witness] | None = None,
         *,
         artifact_path: str | Path | None = None,
-        source_ir: str | None = None,
-        target_ir: str | None = None,
+        source_snapshot: str | None = None,
         validated: bool = False,
     ) -> CompilationResult:
         """Record the exact module pair and save it when a path is supplied.
 
-        A compiler that has already printed the modules passes their text as
-        ``source_ir`` and ``target_ir``; otherwise they are printed here.  One
-        that has already validated both modules passes ``validated``;
-        otherwise they are validated here.
+        Both modules are printed here, once.  A compiler passes the text of
+        its source as it was before the step as ``source_snapshot``, and the
+        step is rejected if the source no longer prints the same.  One that
+        has already validated both modules passes ``validated``; otherwise
+        they are validated here.
 
         A witness builder receives the computed source and target hashes
         in that order.
@@ -177,10 +177,12 @@ class CompilationResult:
         if not validated:
             validate_module(source.module)
             validate_module(target_module)
-        if source_ir is None:
-            source_ir = module_text(source.module)
-        if target_ir is None:
-            target_ir = module_text(target_module)
+        source_ir = module_text(source.module)
+        if source_snapshot is not None and source_ir != source_snapshot:
+            if source.artifact is not None:
+                raise ArtifactError("source module differs from the target IR its step recorded")
+            raise ArtifactError("compiler mutated its source module")
+        target_ir = module_text(target_module)
         source_hash = _digest(source_ir)
         target_hash = _digest(target_ir)
         if callable(witness):

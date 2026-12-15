@@ -12,13 +12,11 @@ from html import escape
 from importlib.resources import files
 from pathlib import Path
 from string import Template
-from typing import Literal, Sequence, overload
+from typing import Sequence
 
 from xdsl.dialects.builtin import ModuleOp
 
 from qstack.compilation import (
-    ArtifactError,
-    CompilationArtifact,
     CompilationResult,
     load_artifact,
     module_text,
@@ -28,7 +26,7 @@ from qstack.dialect.core import BitType
 from qstack.verification.model import Claim, KernelBoundary, Pattern, Rule, ValueRef, Witness
 from qstack.verification.patterns import QUBIT
 from qstack.verification.plugins import RuleResult
-from qstack.verification.verifier import CheckedCompilation, VerificationReport, _check_step
+from qstack.verification.verifier import VerificationReport, _own_report
 from qstack.verification.witness_check import KernelResult, _callback_sources, _host_sequence, _kernels
 
 BIT = str(BitType())
@@ -414,97 +412,46 @@ def _rule_panel(
     return panel, obligation_entries
 
 
-def _match_report(
-    report: VerificationReport,
-    artifact: CompilationArtifact,
-    artifact_path: Path | None,
-) -> bool:
-    """Check the report's association and indicate when it relies on a recorded path."""
-    fingerprint = report.artifact_sha256
-    matched_by_path = fingerprint is None
-    if matched_by_path:
-        try:
-            if report.artifact_path is None:
-                raise ArtifactError("no artifact path recorded")
-            original_path = Path(report.artifact_path)
-            if artifact_path is not None and original_path.resolve() == artifact_path.resolve():
-                original = artifact
-            else:
-                original = load_artifact(original_path)
-            fingerprint = original.fingerprint()
-        except ArtifactError as exc:
-            raise ValueError(
-                "Verification report has no artifact fingerprint and its original artifact "
-                "is unavailable. Run verify() on the compilation and save its report."
-            ) from exc
-    if fingerprint != artifact.fingerprint():
-        raise ValueError("verification report belongs to a different compilation artifact")
-    return matched_by_path
-
-
-@overload
 def generate_docket(
     compilation: CompilationResult | str | Path,
     output_path: str | Path = _DEFAULT_OUTPUT,
     *,
-    report: VerificationReport | str | Path | None = None,
-    witness_only: Literal[False] = False,
-) -> VerificationReport: ...
-
-
-@overload
-def generate_docket(
-    compilation: CompilationResult | str | Path,
-    output_path: str | Path = _DEFAULT_OUTPUT,
-    *,
-    report: VerificationReport | str | Path | None = None,
-    witness_only: bool,
-) -> VerificationReport | None: ...
-
-
-def generate_docket(
-    compilation: CompilationResult | str | Path,
-    output_path: str | Path = _DEFAULT_OUTPUT,
-    *,
-    report: VerificationReport | str | Path | None = None,
     witness_only: bool = False,
-) -> VerificationReport | None:
-    """Write Docket HTML for one compilation step and return the report used to render it.
+) -> None:
+    """Write Docket HTML for one compilation step.
 
-    When ``report`` is ``None``, a :class:`CheckedCompilation` gives its last
-    step's report, and any other result or saved step is checked here.  A
-    refuted step is rendered, not raised.
-    Pass ``witness_only=True`` to skip verification, render only the witness,
-    and return ``None``. This option is mutually exclusive with a report.
+    The docket never verifies: it renders the report of the last step of a
+    :class:`CheckedCompilation`, which every compiler pass returns, and which a
+    refuted step's :class:`~qstack.verification.VerificationError` carries as
+    its ``result``.  For any other result, or a saved step, run
+    :func:`~qstack.verification.verify` first, or pass ``witness_only=True`` to
+    render only the witness.
     """
-    if witness_only and report is not None:
-        raise ValueError("report and witness_only are mutually exclusive")
     dot = shutil.which("dot")
     if dot is None:
         raise ValueError("Graphviz's dot executable is required to generate a docket")
     artifact_path = compilation.artifact_path if isinstance(compilation, CompilationResult) else Path(compilation)
     output_path = Path(output_path)
-    input_paths = [artifact_path] if artifact_path is not None else []
-    if isinstance(report, (str, Path)):
-        input_paths.append(Path(report))
-        report = VerificationReport.load(report)
-    for path in input_paths:
-        if path.resolve() == output_path.resolve() or (output_path.exists() and os.path.samefile(path, output_path)):
-            raise ValueError("the HTML destination must differ from its inputs")
+    if artifact_path is not None and (
+        artifact_path.resolve() == output_path.resolve()
+        or (output_path.exists() and os.path.samefile(artifact_path, output_path))
+    ):
+        raise ValueError("the HTML destination must differ from its inputs")
+    report = None if witness_only else _own_report(compilation)
+    if report is None and not witness_only:
+        raise ValueError(
+            "the docket renders a verification report and never verifies: pass a CheckedCompilation, "
+            "or witness_only=True"
+        )
 
-    artifact = compilation.read_artifact() if isinstance(compilation, CompilationResult) else load_artifact(compilation)
+    artifact = (
+        compilation.read_artifact() if isinstance(compilation, CompilationResult) else load_artifact(compilation)
+    )
     if isinstance(compilation, CompilationResult) and (
         compilation.witness != artifact.witness or module_text(compilation.module) != artifact.target
     ):
         raise ValueError("compilation result differs from its step artifact")
-    if report is None and not witness_only:
-        if isinstance(compilation, CheckedCompilation) and compilation.report is not None:
-            report = compilation.report
-        else:
-            report = _check_step(compilation)
-    matched_by_path = report is not None and _match_report(report, artifact, artifact_path)
     missing_status = "NOT_CHECKED" if report else None
-    missing_kernel_status = "NOT_RECORDED" if matched_by_path else missing_status
     panels = []
     kernel_entries, rule_entries, obligation_entries = [], [], []
     introduced_kernels = ""
@@ -515,7 +462,7 @@ def generate_docket(
         kernel_links = {boundary.name: f"kernel-{i}" for i, boundary in enumerate(witness.kernels)}
         rule_results = {item.rule: item for item in report.rules} if report else {}
         kernel_results = {item.kernel: item for item in report.kernels} if report else {}
-        introduced_kernels = _introduced_kernel_list(witness.introduced_kernels, kernel_results, missing_kernel_status)
+        introduced_kernels = _introduced_kernel_list(witness.introduced_kernels, kernel_results, missing_status)
         claims_by_kernel: dict[str, list[Claim]] = defaultdict(list)
         claims_by_rule: dict[str, list[Claim]] = defaultdict(list)
         for claim in witness.claims:
@@ -562,7 +509,7 @@ def generate_docket(
             link = f"kernel-{i}"
             claims = claims_by_kernel[name]
             check = kernel_results.get(name)
-            status = check.status if check else missing_kernel_status
+            status = check.status if check else missing_status
             detail = escape(check.detail) if check else ""
             if report and not check:
                 detail = "No claim graph verdict recorded for this kernel"
@@ -599,7 +546,6 @@ def generate_docket(
     if not panels:
         panels.append('<p class="panel">This compilation step recorded no rules or kernels.</p>')
     template = Template(files("qstack.verification").joinpath("viewer.html").read_text(encoding="utf-8"))
-    report_note = " · Matched using the report’s recorded artifact" if matched_by_path else ""
     navigation = _navigation("Kernels", kernel_entries, introduced_kernels) + _navigation("Rules", rule_entries)
     if report:
         navigation += _navigation("Classical obligations", obligation_entries)
@@ -607,7 +553,7 @@ def generate_docket(
         filename=escape(artifact_path.name if artifact_path is not None else "In-memory step"),
         summary=(
             f"<strong>Step verdict</strong> {_status(report.status)} "
-            f'<span class="muted">· {escape(report.detail + report_note)}</span>'
+            f'<span class="muted">· {escape(report.detail)}</span>'
             if report
             else '<span class="muted">Witness only</span>'
         ),
@@ -616,4 +562,3 @@ def generate_docket(
         panels="\n".join(panels),
     )
     output_path.write_text(html, encoding="utf-8")
-    return report

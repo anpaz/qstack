@@ -76,7 +76,8 @@ def test_prepare_one_passes_verifier() -> None:
     validate_module(m)
 
 
-def test_rep3_witness_covers_widened_recursive_selector() -> None:
+def test_rep3_witness_covers_widened_recursive_selector(no_installed_backends) -> None:
+    # Rep3's bit code cannot lower h, which a backend refutes; the witness is what this test checks.
     result = lower_rep3_bit(_module(PREPARE_ONE), CallbackRegistry())
     assert result.witness is not None
     (selector_rule,) = (rule for rule in result.witness.rules if rule.source.operations[0].name == "qstack.select")
@@ -89,7 +90,7 @@ def test_rep3_witness_covers_widened_recursive_selector() -> None:
 
 
 @pytest.mark.skipif(shutil.which("dot") is None, reason="HTML graph export uses Graphviz")
-def test_docket_names_selectors_and_called_kernels(tmp_path) -> None:
+def test_docket_names_selectors_and_called_kernels(tmp_path, no_installed_backends) -> None:
     result = lower_rep3_bit(_module(PREPARE_ONE), CallbackRegistry())
     output = tmp_path / "docket.html"
     with patch("qstack.verification.docket.subprocess.run", wraps=subprocess.run) as dot:

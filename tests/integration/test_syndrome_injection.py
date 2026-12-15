@@ -4,7 +4,7 @@ import pytest
 
 from qstack.compilation import CompilationResult, module_text, parse_module
 from qstack.dialect.cliffords import CxOp, XOp
-from qstack.dialect.core import AllocOp, KernelOp, MeasureOp, SelectOp
+from qstack.dialect.core import AllocOp, KernelOp, MeasureOp
 from qstack.dialect.qec import SyndromeExtractionOp
 from qstack.passes import (
     LoweringPass,
@@ -13,16 +13,12 @@ from qstack.passes import (
     lower_rep3_bit,
     lower_rep3_phase,
 )
-from qstack.passes import stabilizer_code
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface import compile_qasm
-from qstack.verification import installed_rule_backends
+from qstack.verification import VerificationError, installed_rule_backends
 from qstack.verification.model import CaseTag
 from qstack.verification.verifier import _check_step
-
-_ONE = """QSTACKQASM 0.1;
-include "qstack/cliffords.inc";
-qubit[1] q; bit[1] c; x q[0]; measure q[0] -> c[0];"""
+from tests.support import ONE, lower_rounds, require_backends, round_verdicts, tag_rounds_with
 
 
 def test_mixed_qec_and_clifford_gates_parse_and_execute():
@@ -92,10 +88,12 @@ def test_insertion_is_verified_by_its_matrix_and_not_its_placement(tmp_path):
                 value_map.update(replacement.outputs)
             return replacements
 
-    source = compile_qasm(_ONE)
+    source = compile_qasm(ONE)
     good = inject_syndrome_extraction(source).save(tmp_path / "injection.json")
     assert _check_step(CompilationResult.load(good.artifact_path)).status == "VERIFIED"
-    bad = InsertX().run(source)
+    with pytest.raises(VerificationError) as refused:
+        InsertX().run(source)
+    bad = refused.value.result
     (rule,) = (rule for rule in bad.witness.rules if rule.kind == "insertion")
     (verdict,) = (verdict for verdict in _check_step(bad).rules if verdict.rule == rule.id)
     assert verdict.status == "REFUTED"
@@ -106,7 +104,7 @@ def test_rep3_lowers_explicit_syndrome_operations(lowering):
     if not any(backend.name == "pauliverse" for backend in installed_rule_backends()):
         pytest.skip("install ./verifiers/pauliverse")
     registry = CallbackRegistry()
-    step = lowering(inject_syndrome_extraction(compile_qasm(_ONE)), registry)
+    step = lowering(inject_syndrome_extraction(compile_qasm(ONE)), registry)
     assert Machine(num_qubits=4, registry=registry).single_shot(step) == [1]
     assert not any(isinstance(op, SyndromeExtractionOp) for op in step.module.walk())
     text = module_text(step.module)
@@ -135,28 +133,11 @@ def test_rep3_lowers_explicit_syndrome_operations(lowering):
     assert all(kernel.status == "VERIFIED" for kernel in report.kernels)
 
 
-def _rounds_with(monkeypatch, tags):
-    if not any(backend.name == "pauliverse" for backend in installed_rule_backends()):
-        pytest.skip("install ./verifiers/pauliverse")
-
-    def check_tags(operations, selector):
-        return tags if any(isinstance(op, SelectOp) for op in operations) else ()
-
-    monkeypatch.setattr(stabilizer_code, "check_tags", check_tags)
-    step = lower_rep3_bit(inject_syndrome_extraction(compile_qasm(_ONE)), CallbackRegistry())
-    report = _check_step(step, cache=False)
-    rounds = {rule.id for rule in step.witness.rules if rule.kind == "fixup"}
-    return report, [item for item in report.rules if item.rule in rounds]
-
-
 def test_a_round_that_fixes_a_check_that_gave_0_is_refuted(monkeypatch):
-    report, rounds = _rounds_with(monkeypatch, (CaseTag(0, "done", ((0, 1),)), CaseTag(0, "fixup", ((0, 0),))))
+    require_backends("pauliverse")
+    tag_rounds_with(monkeypatch, (CaseTag(0, "done", ((0, 1),)), CaseTag(0, "fixup", ((0, 0),))))
+    with pytest.raises(VerificationError) as refused:
+        lower_rounds()
+    report, rounds = round_verdicts(refused.value.result)
     assert report.status == "REFUTED"
     assert {item.status for item in rounds} == {"REFUTED"}
-
-
-def test_a_round_whose_select_is_not_tagged_is_unsupported(monkeypatch):
-    report, rounds = _rounds_with(monkeypatch, ())
-    assert report.status == "UNSUPPORTED"
-    assert {item.status for item in rounds} == {"UNSUPPORTED"}
-    assert all("no case of @rep3_bit.2:fix_check is tagged for its bits 0" in item.detail for item in rounds)

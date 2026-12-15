@@ -1,14 +1,9 @@
-import logging
-import sqlite3
-from contextlib import closing
 from dataclasses import replace
-from importlib.metadata import version
 
 import pytest
 from xdsl.dialects.builtin import StringAttr
 
-from qstack.compilation import CompilationResult, module_text, parse_module
-from qstack.dialect.cliffords import ZOp
+from qstack.compilation import module_text, parse_module
 from qstack.dialect.core import KernelOp, SelectorOp
 from qstack.dialect.magic import TOp, TStateOp
 from qstack.dialect.qec import FactoryOp
@@ -18,18 +13,11 @@ from qstack.runtime import CallbackRegistry, Machine
 from qstack.runtime.analysis import check_stim_compatible
 from qstack.surface import compile_qasm
 from qstack.verification import installed_rule_backends
+from qstack.verification.instruments import project_instrument
 from qstack.verification.model import CaseTag, PatternOp, ValueRef
-from qstack.verification.plugins import ExternalRuleBackend
 from qstack.verification.rules import check_structural_rule, rule_id
 from qstack.verification.verifier import _check_step
-
-# H T^4 H = H Z H = X, so the program always measures 1.
-_FOUR_T = """QSTACKQASM 0.1;
-include "qstack/cliffords.inc";
-include "qstack/magic.inc";
-qubit[1] q; bit[1] c;
-h q[0]; t q[0]; t q[0]; t q[0]; t q[0]; h q[0]; measure q[0] -> c[0];"""
-
+from tests.support import FOUR_T, fixup
 
 # A T inside a kernel that main calls.
 _ROTATE = """QSTACKQASM 0.1;
@@ -65,13 +53,8 @@ def _require_backends():
         pytest.skip("install ./verifiers/pauliverse and ./verifiers/quivalence")
 
 
-def _fixup(step):
-    (rule,) = (rule for rule in step.witness.rules if rule.kind == "fixup")
-    return rule
-
-
 def test_t_gates_run_before_and_after_injection():
-    source = compile_qasm(_FOUR_T)
+    source = compile_qasm(FOUR_T)
     text = module_text(source)
     assert module_text(parse_module(text)) == text
     assert not check_stim_compatible(source).ok
@@ -98,84 +81,6 @@ qubit[1] q; bit[1] c; h q[0]; measure q[0] -> c[0];""")
     assert _check_step(step).status == "VERIFIED"
 
 
-def test_each_case_is_checked_on_its_own_branch(tmp_path):
-    _require_backends()
-    step = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
-    rule = _fixup(step)
-    assert rule.case_tags == (CaseTag(0, "done", ((0, 0),)), CaseTag(0, "fixup", ((0, 1),)))
-    # The four injections are four claims of one rule, checked once.
-    assert sum(claim.rule == rule.id for claim in step.witness.claims) == 4
-    # Tags describe the claim, so the IR has none.
-    assert "outcomes" not in module_text(step.module)
-
-    saved = step.save(tmp_path / "t-injection.json")
-    loaded = CompilationResult.load(saved.artifact_path)
-    assert _fixup(loaded).case_tags == rule.case_tags
-    report = _check_step(loaded)
-    assert report.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
-    (verdict,) = (item for item in report.rules if item.rule == rule.id)
-    assert verdict.status == "VERIFIED"
-    assert {case.label: case.detail for case in verdict.cases} == {
-        "done": "keeps the logical action when bit 0 is 0",
-        "fixup": "keeps the logical action when bit 0 is 1",
-    }
-    # Pauliverse cannot run T; Quivalence checks each case's branch with matrices.
-    assert {(attempt.backend, attempt.status) for attempt in verdict.attempts} == {
-        ("pauliverse", "UNSUPPORTED"),
-        ("quivalence", "VERIFIED"),
-    }
-    # What the selector must return is read off the tags, for a classical check later.
-    (obligation,) = verdict.obligations
-    assert (obligation.kind, obligation.symbol, obligation.outcomes) == (
-        "selector",
-        "t_injection.1:correction",
-        {"0": "done", "1": "fixup"},
-    )
-    assert all(kernel.status == "VERIFIED" for kernel in report.kernels)
-
-
-def test_cache_reuses_identity_and_whole_fixup_verdicts(tmp_path, monkeypatch, caplog):
-    _require_backends()
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    caplog.set_level(logging.INFO, logger="qstack.verification")
-    step = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
-    fixup = _fixup(step)
-    cold = _check_step(step)
-    assert cold.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
-    assert f"rule cache miss {fixup.id} quivalence" in caplog.text
-    with closing(sqlite3.connect(tmp_path / "qstack" / "rule-verdicts.sqlite3")) as db:
-        rows = db.execute("SELECT rule_id, backend, backend_version FROM rule_verdicts").fetchall()
-    backends = installed_rule_backends()
-    assert {(backend, v) for rule, backend, v in rows if rule == fixup.id} == {
-        (backend.name, backend.version) for backend in backends if backend.name in ("pauliverse", "quivalence")
-    }
-    identities = {rule.id for rule in step.witness.rules if rule.kind == "identity"}
-    assert identities
-    assert {(rule, v) for rule, backend, v in rows if backend == "structural"} == {
-        (rule, version("qstack")) for rule in identities
-    }
-    assert len(rows) == len(identities) + 2
-
-    def check_structure(rule, *args):
-        assert rule.kind != "identity"
-        return check_structural_rule(rule, *args)
-
-    with monkeypatch.context() as patch:
-        patch.setattr("qstack.verification.verifier.check_structural_rule", check_structure)
-        patch.setattr(ExternalRuleBackend, "check", lambda *_: pytest.fail("cached backend ran"))
-        caplog.clear()
-        assert _check_step(step) == cold
-        assert f"rule cache hit {fixup.id} quivalence" in caplog.text
-        assert "rule cache miss" not in caplog.text
-
-    monkeypatch.setattr(t_injection, "SOp", ZOp)
-    changed = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
-    assert _fixup(changed).id != fixup.id
-    caplog.clear()
-    assert _check_step(changed).status == "REFUTED"
-    assert f"rule cache miss {_fixup(changed).id} quivalence" in caplog.text
-
-
 def test_fixup_ids_are_independent_of_site_order(monkeypatch):
     # Two distinct target patterns have the same projection because the select's
     # annotation is part of the witness but has no effect on the backend input.
@@ -191,7 +96,7 @@ def test_fixup_ids_are_independent_of_site_order(monkeypatch):
             return replacement
 
         monkeypatch.setattr(t_injection.TInjectionLowering, "_inject", annotated_injection)
-        step = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
+        step = lower_t_injection(compile_qasm(FOUR_T), CallbackRegistry())
         return {rule.target: rule.id for rule in step.witness.rules if rule.kind == "fixup"}
 
     first = compile_with_annotations(("a", "b", "a", "b"))
@@ -200,9 +105,9 @@ def test_fixup_ids_are_independent_of_site_order(monkeypatch):
 
 
 def test_fixup_id_includes_a_nested_helper_body():
-    source = compile_qasm(_FOUR_T)
+    source = compile_qasm(FOUR_T)
     step = lower_t_injection(source, CallbackRegistry())
-    rule = _fixup(step)
+    rule = fixup(step)
     # The fixup calls outer, which calls inner. Only inner's gate changes.
     target = rule.target
     call = PatternOp("qstack.call", target.outputs, target.inputs, properties=(("callee", "@outer"),))
@@ -223,58 +128,10 @@ qubit[1] q; bit[1] c; outer(q[0]); measure q[0] -> c[0];""")
         for kernel in helpers.body.ops:
             if isinstance(kernel, KernelOp) and kernel.sym_name.data in ("outer", "inner"):
                 module.body.block.add_op(kernel.clone())
-        return rule_id(rule, source, module, step.witness.encoding)
+        projected = project_instrument(rule, source, module, step.witness.encoding)
+        return rule_id(rule, step.witness.encoding, projected=projected)
 
     assert projected_id("h") != projected_id("x")
-
-
-def _mistake(monkeypatch, *, tags=None, cases=None, correction=None):
-    """Make the pass emit a mistaken injection, then verify it."""
-    if tags is not None:
-        monkeypatch.setattr(t_injection, "_CASE_TAGS", tags)
-    if correction is not None:
-        monkeypatch.setattr(t_injection, "SOp", correction)
-    if cases is not None:
-        prepare = t_injection.TInjectionLowering.prepare_run
-
-        def prepare_run(self, module):
-            context = prepare(self, module)
-            context.data["t_injection_cases"] = {
-                label: name for label, name in context.data["t_injection_cases"].items() if label in cases
-            }
-            return context
-
-        monkeypatch.setattr(t_injection.TInjectionLowering, "prepare_run", prepare_run)
-    step = lower_t_injection(compile_qasm(_FOUR_T), CallbackRegistry())
-    report = _check_step(step, cache=False)
-    (verdict,) = (item for item in report.rules if item.rule == _fixup(step).id)
-    return report, verdict
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [{"correction": ZOp}, {"tags": (CaseTag(0, "done", ((0, 1),)), CaseTag(0, "fixup", ((0, 0),)))}],
-    ids=["wrong-correction", "swapped-tags"],
-)
-def test_a_case_that_is_wrong_on_its_branch_is_refuted(kwargs, monkeypatch):
-    _require_backends()
-    report, verdict = _mistake(monkeypatch, **kwargs)
-    assert report.status == "REFUTED"
-    assert (verdict.status, verdict.backend) == ("REFUTED", "quivalence")
-    assert verdict.detail.startswith("on measurement outcome")
-
-
-@pytest.mark.parametrize("cases", [{"done"}, {"done", "fixup"}], ids=["one-case", "untagged-case"])
-def test_a_branch_no_case_is_tagged_for_is_unsupported(cases, monkeypatch):
-    # The core does not check coverage: every backend declines the branch.
-    _require_backends()
-    report, verdict = _mistake(monkeypatch, tags=(CaseTag(0, "done", ((0, 0),)),), cases=cases)
-    assert report.status == "UNSUPPORTED"
-    assert verdict.status == "UNSUPPORTED"
-    assert {attempt.status for attempt in verdict.attempts} == {"UNSUPPORTED"}
-    assert "no case of @t_injection.1:correction is tagged for its bits 1" in {
-        attempt.detail for attempt in verdict.attempts
-    }
 
 
 @pytest.mark.parametrize(
@@ -288,16 +145,16 @@ def test_a_branch_no_case_is_tagged_for_is_unsupported(cases, monkeypatch):
     ids=["overlap", "no-such-select", "no-such-case", "no-such-bit"],
 )
 def test_a_malformed_tag_is_refuted(tags, message):
-    source = compile_qasm(_FOUR_T)
+    source = compile_qasm(FOUR_T)
     step = lower_t_injection(source, CallbackRegistry())
-    forged = replace(_fixup(step), case_tags=tags)
+    forged = replace(fixup(step), case_tags=tags)
     verdict = check_structural_rule(forged, source, step.module, step.witness.encoding)
     assert verdict.status == "REFUTED"
     assert message in verdict.detail
 
 
 def test_only_a_preparation_or_a_fixup_rule_tags_select_cases():
-    source = compile_qasm(_FOUR_T)
+    source = compile_qasm(FOUR_T)
     step = lower_t_injection(source, CallbackRegistry())
     identity = next(rule for rule in step.witness.rules if rule.kind == "identity")
     tagged = replace(identity, case_tags=(CaseTag(0, "done", ()),))
@@ -309,7 +166,7 @@ def test_only_a_preparation_or_a_fixup_rule_tags_select_cases():
 def test_steane_after_injection_encodes_the_magic_states():
     _require_backends()
     registry = CallbackRegistry()
-    injected = lower_t_injection(compile_qasm(_FOUR_T), registry)
+    injected = lower_t_injection(compile_qasm(FOUR_T), registry)
     step = lower_steane(injected, registry)
     text = module_text(step.module)
     assert module_text(parse_module(text)) == text
@@ -338,7 +195,7 @@ def test_steane_after_injection_encodes_the_magic_states():
 
 def test_a_factory_is_not_encoded_again():
     registry = CallbackRegistry()
-    step = lower_steane(lower_t_injection(compile_qasm(_FOUR_T), registry), registry)
+    step = lower_steane(lower_t_injection(compile_qasm(FOUR_T), registry), registry)
     with pytest.raises(PassError, match="qec.factory: its state is already encoded"):
         lower_steane(step, registry)
 
@@ -350,7 +207,7 @@ def test_a_call_whose_callee_gains_the_selector_is_an_identity():
     # reaches it through @rotate does not, so the call is copied as it is.
     (call,) = (rule for rule in step.witness.rules if rule.source.operations[0].name == "qstack.call")
     assert (call.kind, call.target) == ("identity", call.source)
-    (select,) = (op for op in _fixup(step).target.operations if op.name == "qstack.select")
+    (select,) = (op for op in fixup(step).target.operations if op.name == "qstack.select")
     assert select.hosts == ("t_injection.1",)
 
 

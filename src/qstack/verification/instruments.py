@@ -138,6 +138,7 @@ class _Projector:
         kind: str,
         tags: tuple[CaseTag, ...] = (),
         premise: DecoderPremise | None = None,
+        hosts: dict[str, set[str]] | None = None,
     ):
         self.kind = kind
         self.width = width
@@ -157,7 +158,7 @@ class _Projector:
         self.callbacks = {
             str(SymbolRefAttr(name)): op for name, op in _declarations(target).items() if name not in previous
         }
-        self.hosts = _callback_sources(target)
+        self.hosts = _callback_sources(target) if hosts is None else hosts
 
     def helper_pattern(self, name: str) -> Pattern:
         if name not in self.introduced:
@@ -257,8 +258,18 @@ class _Projector:
         return tuple(values[ref] for ref in pattern.outputs)
 
 
-def project_instrument(rule: Rule, source: ModuleOp, target: ModuleOp, encoding: Encoding) -> InstrumentRule:
+def project_instrument(
+    rule: Rule,
+    source: ModuleOp,
+    target: ModuleOp,
+    encoding: Encoding,
+    *,
+    target_hosts: dict[str, set[str]] | None = None,
+) -> InstrumentRule:
     """Normalize a local quantum obligation and take helper bodies from the target IR.
+
+    ``target_hosts`` is the target's :func:`_callback_sources`, when the
+    caller has already found it.
 
     The selects a preparation or a fixup introduces are kept, each case with
     its circuit and the values its tags claim, for a backend to expand.  The
@@ -276,7 +287,7 @@ def project_instrument(rule: Rule, source: ModuleOp, target: ModuleOp, encoding:
         # The target prepares, in the code, the state the source's definition prepares from |0...0>.
         if not _prepares(rule.source):
             raise ValueError("preparation must replace one alloc or one derived preparation")
-        prepared = _Projector(source, target, 0, "preparation")
+        prepared = _Projector(source, target, 0, "preparation", hosts=target_hosts)
         logical_outputs = prepared.emit(rule.source, ())
         if any(not isinstance(op, Gate) for op in prepared.operations):
             raise UnsupportedInstrument("a preparation's definition measures or selects")
@@ -301,7 +312,7 @@ def project_instrument(rule: Rule, source: ModuleOp, target: ModuleOp, encoding:
         raise ValueError("only a preparation or a fixup tags the cases of a select")
     if rule.decoder_premise is not None and rule.kind != "measurement":
         raise ValueError("only a measurement states a premise for its decoder")
-    projector = _Projector(source, target, inputs, rule.kind, rule.case_tags, rule.decoder_premise)
+    projector = _Projector(source, target, inputs, rule.kind, rule.case_tags, rule.decoder_premise, target_hosts)
     outputs = projector.emit(rule.target, tuple(range(inputs)))
     check_case_tags(rule.case_tags, projector.selects)
     if len(outputs) != output_count:

@@ -1,16 +1,13 @@
 """Noiseless semantics of the unrotated patch and its classical byproducts."""
 
-import json
 from dataclasses import replace
 from itertools import product
-from pathlib import Path
 
 import pytest
 import stim
 
 from qstack.dialect.core import KernelOp, SelectOp
 from qstack.passes import (
-    InlineCalls,
     SurfaceCodeLowering,
     inject_syndrome_extraction,
     lower_cliffords_to_atoms,
@@ -18,8 +15,6 @@ from qstack.passes import (
     lower_factories,
     lower_surface_code,
     lower_t_injection,
-    lower_toy_to_clifford_t,
-    optimize_cliffords,
 )
 from qstack.runtime import CallbackRegistry, Machine, StimQPU
 from qstack.surface import compile_qasm
@@ -29,6 +24,7 @@ from qstack.compilation import CompilationResult
 from qstack.verification import installed_rule_backends
 from qstack.verification.patterns import pattern_circuit
 from qstack.verification.verifier import _check_step
+from tests.support import prepare_one_example
 
 _ALL_GATES = """QSTACKQASM 0.1; include "qstack/cliffords.inc";
         def gates(qubit a, qubit b) { x a; y a; z a; h a; s a; cx a,b; }
@@ -146,51 +142,6 @@ def test_read_z_is_the_parity_under_logical_z_and_the_readout_premises_it():
     assert len(measurement.decoder_premise.stabilizers) == len(code.checks.z_checks)
 
 
-@pytest.mark.parametrize("distance", [3, 5, 7])
-def test_projected_preparation_verifies_at_every_distance(distance):
-    require_pauliverse()
-    program = compile_qasm("""QSTACKQASM 0.1; include "qstack/cliffords.inc";
-        qubit[1] q; bit[1] c; measure q[0] -> c[0];""")
-    step = lower_surface_code(program, CallbackRegistry(), distance=distance)
-    report = _check_step(step, cache=False)
-    assert report.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
-    (preparation,) = (
-        item for item in report.rules if item.rule in {r.id for r in step.witness.rules if r.kind == "preparation"}
-    )
-    assert (preparation.status, preparation.backend) == ("VERIFIED", "pauliverse")
-    # One one-bit select per X check, each with the full table.
-    assert len(preparation.obligations) == distance * (distance - 1)
-    assert all(obligation.outcomes == {"0": "done", "1": "fixup"} for obligation in preparation.obligations)
-
-
-@pytest.mark.parametrize(
-    "mistake",
-    ["swap", "logical"],
-    ids=["another-checks-destabilizer", "times-logical-x"],
-)
-def test_a_wrong_destabilizer_is_refuted_in_preparation(mistake, monkeypatch):
-    require_pauliverse()
-    code = SurfaceCodeLowering(3)
-    fixes = list(code.checks.destabilizers)
-    first = len(code.checks.z_checks)
-    if mistake == "swap":
-        fixes[first], fixes[first + 1] = fixes[first + 1], fixes[first]
-    else:
-        # Logical X commutes with every check, so this flips the same check and also turns zero into one.
-        product_ = stim.PauliString(fixes[first]) * stim.PauliString(code.encoding.logical_x)
-        fixes[first] = str(product_).replace("_", "I")
-    code.__dict__["checks"] = replace(code.checks, destabilizers=tuple(fixes))
-    program = compile_qasm("""QSTACKQASM 0.1; include "qstack/cliffords.inc";
-        qubit[1] q; bit[1] c; measure q[0] -> c[0];""")
-    step = code.run(program)
-    report = _check_step(step, cache=False)
-    (preparation,) = (r for r in step.witness.rules if r.kind == "preparation")
-    (verdict,) = (item for item in report.rules if item.rule == preparation.id)
-    assert report.status == "REFUTED"
-    assert verdict.status == "REFUTED"
-    assert "prepared state fails signed stabilizer" in verdict.detail
-
-
 def test_projected_zero_in_every_preparation_branch():
     code = SurfaceCodeLowering(3)
     n = code.encoding.physical_qubits
@@ -220,49 +171,8 @@ def test_projected_zero_in_every_preparation_branch():
         assert qpu.peeked
 
 
-def _prepare_one():
-    source_notebook = Path(__file__).parents[2] / "examples/prepare_one.ipynb"
-    cells = ("".join(cell["source"]) for cell in json.loads(source_notebook.read_text())["cells"])
-    source = next(cell.split("\n", 1)[1] for cell in cells if cell.startswith("%%qasm prep_one"))
-    step = lower_toy_to_clifford_t(compile_qasm(source))
-    return optimize_cliffords(InlineCalls({"rotate"}).run(step))
-
-
-def _t_factory_steps(distance, rounds=True):
-    registry = CallbackRegistry()
-    registry.selector("repeat_until_one")(lambda bits: "0" if bits[0] else "1")
-    injected = lower_t_injection(_prepare_one(), registry)
-    scheduled = inject_syndrome_extraction(injected) if rounds else injected
-    factory_step = lower_factories(lower_surface_code(scheduled, registry, distance=distance))
-    return factory_step, lower_encodings(factory_step)
-
-
-def _verdict(step, kind, backends=None):
-    report = _check_step(step, backends=backends, cache=False)
-    (rule,) = (rule for rule in step.witness.rules if rule.kind == kind)
-    (verdict,) = (item for item in report.rules if item.rule == rule.id)
-    return report.status, verdict.status, verdict.backend
-
-
-@pytest.mark.parametrize(("distance", "rounds"), [(3, True), (7, False)])
-def test_the_t_factory_unfolds_then_encodes_and_both_steps_verify(distance, rounds):
-    # At d = 7 every extraction is 84 check claims, so the large code runs without them.
-    require_pauliverse()
-    factory_step, encoder_step = _t_factory_steps(distance, rounds)
-    assert _verdict(factory_step, "unfold") == ("VERIFIED", "VERIFIED", "structural")
-    assert _verdict(encoder_step, "encoder") == ("VERIFIED", "VERIFIED", "pauliverse")
-
-
-def test_qcec_also_verifies_the_t_factory_encoder():
-    qcec = [b for b in installed_rule_backends() if b.name == "qcec"]
-    if not qcec:
-        pytest.skip("install ./verifiers/qcec")
-    _, encoder_step = _t_factory_steps(3)
-    assert _verdict(encoder_step, "encoder", backends=qcec) == ("VERIFIED", "VERIFIED", "qcec")
-
-
 def test_prepare_one_with_t_injection_and_recursive_calls():
-    step = _prepare_one()
+    step = prepare_one_example()
     registry = CallbackRegistry()
     registry.selector("repeat_until_one")(lambda bits: "0" if bits[0] else "1")
     scheduled = inject_syndrome_extraction(lower_t_injection(step, registry))

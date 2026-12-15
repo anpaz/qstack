@@ -45,7 +45,6 @@ X gate into the H2 hardware gate set.
 from qstack.passes import lower_cliffords_to_h2
 from qstack.runtime import Machine
 from qstack.surface import compile_qasm
-from qstack.verification import verify
 
 source = compile_qasm("""
 QSTACKQASM 0.1;
@@ -55,32 +54,42 @@ bit[1] c;
 x q[0];
 measure q[0] -> c[0];
 """)
-step = verify(lower_cliffords_to_h2(source))
+step = lower_cliffords_to_h2(source)
 
 print(step.status)                              # VERIFIED
 print(Machine(num_qubits=1).single_shot(step))  # [1]
 ```
 
 The frontend and passes check IR structure, types, and linearity automatically.
-`verify(step)` checks that every pass behind `step` preserved the program’s
-behavior under its declared encoding, and returns a `CheckedCompilation`: a
-result you compile further or run like any other, with one report per step in
-`step.reports`. Inspect `step.report.rules` for each rewrite of the last step,
-its verdict and the backends that checked it. A step can be `VERIFIED` or
-`UNSUPPORTED`, and `step.status` is the weakest along the chain; a `REFUTED`
-step raises `VerificationError`, whose `report` says why. For
-`VERIFIED_MODULO_CLASSICAL_OBLIGATIONS`, `step.obligations` lists the conditions
-that remain, such as the parity a decoder must return. Compiling from a checked
-result and verifying again checks only the new steps.
+Each pass also checks, with the installed rule backends, that its step
+preserved the program’s behavior under its declared encoding, and returns a
+`CheckedCompilation`: a result you compile further or run like any other, with
+one report per step in `step.reports`. Inspect `step.report.rules` for each
+rewrite of the last step, its verdict and the backends that checked it. A step
+can be `VERIFIED` or `UNSUPPORTED` (for instance, when no installed backend
+supports one of its rules), and `step.status` is the weakest along the chain; a
+`REFUTED` step raises `VerificationError`, whose `report` says why and whose
+`result` is the step. For `VERIFIED_MODULO_CLASSICAL_OBLIGATIONS`,
+`step.obligations` lists the conditions that remain, such as the parity a
+decoder must return.
+
+The verifier does not depend on the compiler. `verify(step, backends=...)`
+checks every step that is still `UNSUPPORTED` again from scratch, against its
+recorded IR and witness, trying the given backends on the rules no backend has
+verified yet. It also checks a step loaded with `CompilationResult.load`.
 
 Verdicts are cached by rule ID, backend, and version under `$XDG_CACHE_HOME/qstack`
-(default `~/.cache/qstack`). Use `verify(step, cache=False)` to run the checks afresh.
+(default `~/.cache/qstack`). Use `verify(step, cache=False)` to check unsettled steps
+without the cache.
 
 ## Inspect a compilation step
 
 Docket lets you select a rewrite in the kernel’s claim graph, compare its
 source and target patterns, and see where else the pass used it. With Graphviz
 (`dot`) on your path, export the step above and open `docket.html` in a browser.
+The docket renders the step's report and never verifies; for a step loaded
+from disk, run `verify` first. A refuted step renders too: the pass raises
+`VerificationError`, whose `result` is the step with its report.
 
 ```python
 from qstack.verification import generate_docket
@@ -89,9 +98,9 @@ generate_docket(step)
 ```
 
 Compilation steps and their witnesses stay in memory by default. To write the
-IR, witness, and verdicts to disk, use `step.save("step.json")` and
-`step.report.save("report.json")`. Recreate the same view with
-`python -m qstack.verification.viewer step.json --report report.json`.
+IR and witness to disk, use `step.save("step.json")`, and to keep its verdicts,
+`step.report.save("report.json")`. `python -m qstack.verification.viewer step.json`
+checks the saved step again and renders it.
 
 ## Examples and design
 
@@ -111,6 +120,11 @@ python -m pip install -e '.[dev]'
 python -m pytest
 python -m build
 ```
+
+`python -m pytest` also runs the tests of each installed verifier in
+`verifiers/*/tests`, including its verdicts on the steps of qstack's passes.
+qstack's own tests in `tests/` need no verifier: the few that do need one are
+skipped when it is not installed.
 
 For notebook use, run `python -m pip install -e '.[jupyter]'` and load
 the extension with `%load_ext qstack.jupyter`.
