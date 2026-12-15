@@ -9,7 +9,14 @@ from qstack.dialect.cliffords import ZOp
 from qstack.dialect.core import EncodeOp
 from qstack.dialect.qec import FactoryOp
 from qstack.encoding import Encoding
-from qstack.passes import SteaneLowering, lower_cliffords_to_atoms, lower_encodings, lower_factories, lower_t_injection
+from qstack.passes import (
+    SteaneLowering,
+    lower_cliffords_to_atoms,
+    lower_cliffords_to_h2,
+    lower_encodings,
+    lower_factories,
+    lower_t_injection,
+)
 from qstack.passes import encodings, factories
 from qstack.passes.rep3_bit import Rep3BitLowering
 from qstack.passes.rep3_phase import Rep3PhaseLowering
@@ -107,6 +114,16 @@ def test_the_atoms_lowering_builds_an_unencoded_magic_state():
     assert _check_step(step).status == "VERIFIED"
     (rule,) = (rule for rule in step.witness.rules if rule.kind == "preparation")
     assert [op.name for op in rule.target.operations] == ["qstack.alloc", "atoms.sx", "atoms.rz"]
+    assert {tuple(Machine(num_qubits=2, registry=registry).single_shot(step)) for _ in range(20)} == {(1,)}
+
+
+def test_the_h2_lowering_builds_an_unencoded_magic_state():
+    _require_quivalence()
+    registry = CallbackRegistry()
+    step = lower_cliffords_to_h2(lower_t_injection(compile_qasm(FOUR_T), registry))
+    assert _check_step(step).status == "VERIFIED"
+    (rule,) = (rule for rule in step.witness.rules if rule.kind == "preparation")
+    assert [op.name for op in rule.target.operations] == ["qstack.alloc", "h2.u1"]
     assert {tuple(Machine(num_qubits=2, registry=registry).single_shot(step)) for _ in range(20)} == {(1,)}
 
 

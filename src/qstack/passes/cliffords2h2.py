@@ -9,7 +9,9 @@ from xdsl.ir import Operation, SSAValue
 
 from qstack.compilation import CompilationResult
 from qstack.dialect.cliffords import CxOp, CzOp, HOp, SOp, XOp, YOp, ZOp
+from qstack.dialect.core import AllocOp
 from qstack.dialect.h2 import RzOp, U1Op, ZzOp
+from qstack.dialect.magic import TStateOp
 from qstack.passes.base import LoweringPass, copy_operation_metadata
 
 
@@ -27,6 +29,7 @@ class CliffordsToH2Lowering(LoweringPass):
             HOp: self._lower_h,
             CzOp: self._lower_cz,
             CxOp: self._lower_cx,
+            TStateOp: self._lower_t_state,
         }
 
     @staticmethod
@@ -36,9 +39,7 @@ class CliffordsToH2Lowering(LoweringPass):
         return [u1, rz], rz.result
 
     @staticmethod
-    def _cz_sequence(
-        control: SSAValue, target: SSAValue
-    ) -> tuple[list[Operation], SSAValue, SSAValue]:
+    def _cz_sequence(control: SSAValue, target: SSAValue) -> tuple[list[Operation], SSAValue, SSAValue]:
         zz = ZzOp(control, target)
         rz_control = RzOp(zz.first_out, -math.pi / 2)
         rz_target = RzOp(zz.second_out, -math.pi / 2)
@@ -50,6 +51,18 @@ class CliffordsToH2Lowering(LoweringPass):
             target.location = source.location
         operations[-1].attributes.update(source.attributes)
         return operations, tuple(outputs)
+
+    def _lower_t_state(self, source, operands, context):
+        """Prepare ``T|+>`` on a fresh qubit, up to a global phase, as a preparation rule.
+
+        ``u1(π/2, φ)`` turns ``|0>`` a quarter turn about the axis at angle ``φ`` in the XY plane,
+        which leaves it on the equator at angle ``φ - π/2``; ``φ = 3π/4`` puts it at ``π/4``, ``T|+>``.
+        """
+        allocation = AllocOp()
+        u1 = U1Op(allocation.result, math.pi / 2, 3 * math.pi / 4)
+        u1.result.name_hint = source.result.name_hint
+        operations, outputs = self._finish(source, [allocation, u1], u1.result)
+        return operations, outputs, "preparation"
 
     def _lower_x(self, source, operands, context):
         target = U1Op(operands[0], math.pi, 0)
@@ -76,9 +89,7 @@ class CliffordsToH2Lowering(LoweringPass):
         return self._finish(source, operations, result)
 
     def _lower_cz(self, source, operands, context):
-        operations, control, target = self._cz_sequence(
-            operands[0], operands[1]
-        )
+        operations, control, target = self._cz_sequence(operands[0], operands[1])
         return self._finish(source, operations, control, target)
 
     def _lower_cx(self, source, operands, context):
