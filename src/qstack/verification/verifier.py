@@ -481,7 +481,6 @@ def _check_step(
         )
 
     encoding = artifact.witness.encoding
-    encoding_kind = "identity" if encoding.is_identity else "stabilizer"
     results: list[RuleResult] = []
     try:
         structural_version = version("qstack")
@@ -521,6 +520,9 @@ def _check_step(
                 continue
             else:
                 identifier = rule_id(rule, encoding, projected=checked_rule)
+                # A backend is chosen by the encoding of what it checks: an encoder
+                # kernel's input is not encoded, even in a step that encodes.
+                encoding_kind = "identity" if checked_rule.encoding.is_identity else "stabilizer"
                 outcome, attempts = _check_with_backends(
                     checked_rule, rule.kind, configured, encoding_kind, db, identifier
                 )

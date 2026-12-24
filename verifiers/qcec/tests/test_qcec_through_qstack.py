@@ -1,10 +1,11 @@
 """QCEC's verdicts on the steps of qstack's passes."""
 
 from qstack.verification import installed_rule_backends
-from tests.support import t_factory_steps, t_factory_verdict
+from tests.support import encoder_verdict, t_state_step
 
 
-def test_qcec_also_verifies_the_t_factory_encoder():
+def test_qcec_also_verifies_the_encoder_kernel():
+    # The kernel's input is not encoded, so a backend for the identity encoding can check it.
     qcec = [b for b in installed_rule_backends() if b.name == "qcec"]
-    _, encoder_step = t_factory_steps(3)
-    assert t_factory_verdict(encoder_step, "encoder", backends=qcec) == ("VERIFIED", "VERIFIED", "qcec")
+    _, *verdict = encoder_verdict(t_state_step(3), backends=qcec)
+    assert verdict == ["VERIFIED", "qcec"]

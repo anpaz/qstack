@@ -9,8 +9,7 @@ from xdsl.context import Context
 from xdsl.dialects.builtin import DictionaryAttr, ModuleOp, SymbolRefAttr
 from xdsl.parser import Parser
 
-from qstack.dialect.core import DecoderOp, QubitType, SelectorOp
-from qstack.dialect.core import EncodeOp
+from qstack.dialect.core import DecoderOp, SelectorOp
 from qstack.encoding import Encoding
 from qstack.verification.model import (
     Case,
@@ -66,25 +65,67 @@ def _prepares(pattern: Pattern) -> bool:
     )
 
 
-def _encode(pattern: Pattern) -> Encode | None:
-    """The map a pattern of one ``qstack.encode`` applies to its inputs, or ``None`` if it is not one."""
-    if len(pattern.operations) != 1:
-        return None
-    op = pattern.operations[0]
-    count = len(pattern.inputs)
-    if op.name != EncodeOp.name or op.hosts or not count:
-        return None
-    properties = {name: Parser(Context(), value).parse_attribute() for name, value in op.properties}
-    encode = EncodeOp.create(operands=[], properties=properties, result_types=[QubitType()] * len(op.result_types))
-    encoding = encode.encoding
+def _project_encoder(
+    rule: Rule,
+    source: ModuleOp,
+    target: ModuleOp,
+    encoding: Encoding,
+    target_hosts: dict[str, set[str]] | None,
+) -> InstrumentRule:
+    """Check an encoder rule's shape and project its encoder kernel for a backend.
+
+    The source is one preparation: an operation with a definition, no
+    operands and only qubit results.  The target is that same operation,
+    unencoded, then one call per qubit it prepares, in order, each to the
+    same kernel the step adds, passing that qubit and returning its bundle;
+    the target's outputs are the bundles, in order.  The rule then holds
+    under the step's encoding ``E`` if the kernel applies ``E`` to every
+    state of its one input, which is what the projection asks a backend.
+    The kernel's body must be fresh qubits and gates.
+    """
+    if encoding.is_identity or rule.callee is not None:
+        raise ValueError("an encoder rule replaces one preparation under an encoding")
+    if not _prepares(rule.source) or rule.source.operations[0].name == "qstack.alloc":
+        raise ValueError("an encoder rule's source must be one derived preparation")
+    (old,) = rule.source.operations
+    count, width = len(old.result_types), encoding.physical_qubits
+    operations = rule.target.operations
     if (
-        pattern.inputs != (QUBIT,) * count
-        or op.operands != tuple(ValueRef("arg", i) for i in range(count))
-        or op.result_types != (QUBIT,) * (count * encoding.physical_qubits)
-        or pattern.outputs != tuple(ValueRef("result", 0, slot) for slot in range(len(op.result_types)))
+        rule.target.inputs
+        or len(operations) != 1 + count
+        or replace(operations[0], attributes=()) != replace(old, attributes=())
     ):
-        return None
-    return Encode(op.name, count, encoding)
+        raise ValueError("an encoder rule's target must begin with its source preparation, unencoded")
+    callees = set()
+    for index, call in enumerate(operations[1:]):
+        properties = dict(call.properties)
+        if (
+            call.name != "qstack.call"
+            or set(properties) != {"callee"}
+            or call.operands != (ValueRef("result", 0, index),)
+            or call.result_types != (QUBIT,) * width
+            or call.hosts
+        ):
+            raise ValueError("an encoder rule's target must call one encoder kernel on each prepared qubit")
+        callees.add(properties["callee"])
+    bundles = tuple(ValueRef("result", 1 + index, slot) for index in range(count) for slot in range(width))
+    if len(callees) != 1 or rule.target.outputs != bundles:
+        raise ValueError("an encoder rule's target must return one bundle per prepared qubit, from one kernel")
+    callee = Parser(Context(), callees.pop()).parse_attribute()
+    assert isinstance(callee, SymbolRefAttr)
+    name = callee.root_reference.data
+    projector = _Projector(source, target, 1, "encoder", hosts=target_hosts)
+    kernel = projector.helper_pattern(name)
+    if kernel.inputs != (QUBIT,):
+        raise ValueError(f"encoder kernel @{name} must take one qubit")
+    outputs = projector.emit(kernel, (0,))
+    if len(outputs) != width or projector.width != width:
+        raise ValueError(f"encoder kernel @{name} must return every wire it allocates, one bundle")
+    instrument = Instrument(projector.width, tuple(projector.operations), outputs)
+    # The kernel's input is not encoded: it is checked under the identity, against E itself.
+    return InstrumentRule(
+        rule.id, "encoder", instrument, Encoding.identity(), Encode(name, 1, encoding), helpers=(name,)
+    )
 
 
 def check_case_tags(tags: tuple[CaseTag, ...], selects: list[tuple[DictionaryAttr, int]]) -> None:
@@ -294,11 +335,7 @@ def project_instrument(
         logical = Instrument(prepared.width, tuple(prepared.operations), logical_outputs)
         inputs, output_count = 0, width * len(logical_outputs)
     elif rule.kind == "encoder":
-        # The target encodes its unencoded inputs on fresh qubits, with nothing measured.
-        logical = _encode(rule.source)
-        if not encoding.is_identity or logical is None:
-            raise ValueError("an encoder must replace one qstack.encode under the identity encoding")
-        inputs, output_count = logical.inputs, logical.inputs * logical.encoding.physical_qubits
+        return _project_encoder(rule, source, target, encoding, target_hosts)
     else:
         # A gate-only source; an empty one is a claim against the identity.
         logical = pattern_circuit(rule.source)
@@ -333,8 +370,6 @@ def project_instrument(
         if decoder.premise is not None:
             check_decoder_premise(decoder.premise, len(decoder.outcomes))
         outputs = ()
-    if rule.kind == "encoder" and projector.width != output_count:
-        raise ValueError("an encoder must return every wire it allocates")
     if rule.kind == "fixup" and not any(isinstance(op, Selection) for op in projector.operations):
         raise ValueError("fixup requires a selector")
     instrument = Instrument(projector.width, tuple(projector.operations), outputs)

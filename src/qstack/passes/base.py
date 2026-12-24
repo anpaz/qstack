@@ -13,8 +13,9 @@ from xdsl.dialects.builtin import ArrayAttr, ModuleOp, StringAttr
 from xdsl.ir import Block, Operation, Region, SSAValue
 
 from qstack.compilation import CompilationResult, module_text
-from qstack.encoding import Encoding
+from qstack.encoding import Encoding, encoder
 from qstack.dialect import QubitType
+from qstack.dialect.cliffords import CxOp, HOp, SOp, ZOp
 from qstack.dialect.core import (
     AllocOp,
     CallOp,
@@ -27,7 +28,6 @@ from qstack.dialect.core import (
     SelectorOp,
     is_preparation,
 )
-from qstack.dialect.qec import FactoryOp
 
 from .checks import (
     PassStructureError,
@@ -49,6 +49,7 @@ from qstack.verification.model import RuleKind
 logger = logging.getLogger("qstack.passes")
 
 _SOUND = ("VERIFIED", "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS")
+_ENCODER_GATES = {"H": HOp, "S": SOp, "Z": ZOp, "CX": CxOp}
 
 
 def check_step(pass_id: str, step: CompilationResult, started: float) -> CheckedCompilation:
@@ -156,7 +157,7 @@ class LoweringPass:
     ``gate`` rule unless the handler returns another kind as a third element.
     The built-in lowerings name their own: a copy is ``identity``, and under
     an encoding an allocation, a measurement and a preparation are
-    ``allocation``, ``measurement`` and ``widening``, and a call, select or
+    ``preparation``, ``measurement`` and ``encoder``, and a call, select or
     return with qubit ports is ``widening``.
     """
 
@@ -479,7 +480,7 @@ class LoweringPass:
             lower = {CallOp: self.lower_call, SelectOp: self.lower_select, ReturnOp: self.lower_return}[type(source)]
             return kind(lower(source, mapped_operands, context), "widening" if self._widens(source) else "identity")
         if is_preparation(source) and encoded:
-            return kind(self.lower_preparation(source, mapped_operands, context), "widening")
+            return kind(self.lower_preparation(source, mapped_operands, context), "encoder")
         if self.preserve_unhandled_operations:
             return self.preserve_operation(source, mapped_operands, context)
         raise self.error(context, f"unsupported operation {source.name!r}")
@@ -536,26 +537,60 @@ class LoweringPass:
         source: Operation,
         mapped_operands: tuple[SSAValue | QubitGroup, ...],
         context: LoweringContext,
-    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup]]:
-        """Widen a preparation into its encoded state, for a later pass to implement.
+    ) -> tuple[Sequence[Operation], Sequence[SSAValue | QubitGroup], RuleKind]:
+        """Prepare the state unencoded, then encode each of its qubits with the code's encoder kernel.
 
         A code lowering builds logical zero, but not an arbitrary state, so it
-        records the state the preparation must have in the code: a
-        ``qec.factory`` that names the preparation and spells out the
-        encoding.  Each logical result becomes one bundle of physical qubits.
+        keeps the preparation as it is, on unencoded qubits, and calls an
+        encoder kernel it adds on each of them.  Each call returns one bundle
+        of physical qubits.  This is not fault tolerant: an error on a qubit
+        before it is encoded is an error on the logical state.  The
+        replacement is a claim of an ``encoder`` rule.
         """
-        if isinstance(source, FactoryOp):
-            raise self.error(context, f"cannot encode {source.name}: its state is already encoded")
         if source.properties:
             raise self.error(context, f"cannot encode {source.name}: only a preparation without properties is encoded")
-        target = FactoryOp(source.name, self.encoding, len(source.results))
-        copy_operation_metadata(source, target)
+        preparation = source.clone_without_regions({})
+        copy_operation_metadata(source, preparation)
+        kernel = self._encoder_kernel(context)
+        operations: list[Operation] = [preparation]
+        bundles = []
+        for qubit in preparation.results:
+            call = CallOp(kernel.sym_name.data, [qubit], [QubitType()] * self.encoding.physical_qubits)
+            call.location = source.location
+            operations.append(call)
+            bundles.append(QubitGroup(tuple(call.results)))
+        return operations, tuple(bundles), "encoder"
+
+    def _encoder_kernel(self, context: LoweringContext) -> KernelOp:
+        """The kernel that encodes one qubit in the pass's code, added to the module the first time it is used.
+
+        Its body allocates ``n - 1`` qubits and applies the encoder that
+        :func:`qstack.encoding.encoder` synthesizes from the code, in
+        ``cliffords`` gates, so that it takes ``|psi>`` to ``E|psi>``.
+        """
+        kernel = context.data.get("encoder_kernel")
+        if kernel is not None:
+            return kernel
         width = self.encoding.physical_qubits
-        bundles = tuple(
-            QubitGroup(tuple(target.results[index * width : (index + 1) * width]))
-            for index in range(len(source.results))
+        block = Block(arg_types=[QubitType()])
+        allocations = [AllocOp() for _ in range(width - 1)]
+        block.add_ops(allocations)
+        wires = [block.args[0], *(allocation.result for allocation in allocations)]
+        for gate, targets in encoder(self.encoding):
+            op = _ENCODER_GATES[gate](*(wires[target] for target in targets))
+            block.add_op(op)
+            for target, result in zip(targets, op.results, strict=True):
+                wires[target] = result
+        block.add_op(ReturnOp(operands=wires))
+        kernel = KernelOp(
+            f"__qstack_encode_{context.pass_index}",
+            input_types=[QubitType()],
+            result_types=[QubitType()] * width,
+            region=Region([block]),
         )
-        return [target], bundles
+        context.data["encoder_kernel"] = kernel
+        context.helper_kernels.append(kernel)
+        return kernel
 
     def lower_measure(
         self,

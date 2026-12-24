@@ -12,11 +12,10 @@ from xdsl.irdl import AttrSizedOperandSegments
 from xdsl.parser import Parser
 
 from qstack.dialect.core import KernelOp
-from qstack.dialect.qec import FactoryOp
 from qstack.encoding import Encoding
 from qstack.verification.instruments import UnsupportedInstrument, project_instrument
 from qstack.verification.model import CircuitRule, InstrumentRule, Pattern, Rule, ValueRef
-from qstack.verification.patterns import QUBIT, definition_pattern, extract_pattern, has_qubits, pattern_circuit
+from qstack.verification.patterns import QUBIT, extract_pattern, has_qubits, pattern_circuit
 from qstack.verification.plugins import RuleResult
 from qstack.verification.witness_check import _callback_sources
 
@@ -46,10 +45,10 @@ def rule_id(
         definition["decoder_premise"] = asdict(rule.decoder_premise)
     if not encoding.is_identity:
         definition["encoding"] = asdict(encoding)
-    # The helpers and case kernels of a preparation or a fixup, and the definitions
-    # they unfold, come from the IR and the dialects, not the patterns. Include
-    # them in the semantic cache key.
-    if rule.kind in ("fixup", "preparation") and projected is not None:
+    # The helpers and case kernels of a preparation or a fixup, the kernel of an
+    # encoder, and the definitions they expand, come from the IR and the
+    # dialects, not the patterns. Include them in the semantic cache key.
+    if rule.kind in ("fixup", "preparation", "encoder") and projected is not None:
         instrument = asdict(projected)
         del instrument["id"]
         definition["instrument"] = instrument
@@ -92,80 +91,6 @@ def _widen(pattern: Pattern, width: int) -> Pattern:
         (replace(op, operands=operands, result_types=result_types, properties=properties),),
         outputs,
     )
-
-
-def _is_preparation(pattern: Pattern) -> bool:
-    """Whether a pattern is one derived preparation: an operation with a definition and no operands."""
-    return (
-        len(pattern.operations) == 1
-        and not pattern.operations[0].operands
-        and definition_pattern(pattern.operations[0], ()) is not None
-    )
-
-
-def _encoded_preparation(rule: Rule, encoding: Encoding) -> RuleResult:
-    """Check that a preparation became the encoded state it names, under the step's encoding.
-
-    ``qec.factory`` prepares the encoding of the state its named
-    preparation prepares, so the rule holds when the target names the source
-    preparation, spells out the step's encoding, and returns one bundle per
-    logical result, in order.
-    """
-    (old,) = rule.source.operations
-    if (
-        encoding.is_identity
-        or rule.callee is not None
-        or old.properties
-        or any(typ != QUBIT for typ in old.result_types)
-        or len(rule.target.operations) != 1
-    ):
-        return RuleResult(rule.id, "structural", "REFUTED", "widening requires one preparation under an encoding")
-    new = rule.target.operations[0]
-    encoded = FactoryOp(old.name, encoding, len(old.result_types))
-    properties = tuple((name, str(value)) for name, value in sorted(encoded.properties.items()))
-    widened = _widen(rule.source, encoding.physical_qubits)
-    (op,) = widened.operations
-    expected = replace(widened, operations=(replace(op, name=encoded.name, properties=properties, gate=new.gate),))
-    if rule.target != expected:
-        return RuleResult(
-            rule.id, "structural", "REFUTED", "widening does not encode the preparation under the step's encoding"
-        )
-    return RuleResult(rule.id, "structural", "VERIFIED", "preparation encoded under the step's encoding")
-
-
-def _without_attributes(pattern: Pattern) -> Pattern:
-    return replace(pattern, operations=tuple(replace(op, attributes=()) for op in pattern.operations))
-
-
-def _unfold(rule: Rule, encoding: Encoding) -> RuleResult:
-    """Check that one operation became exactly its definition, as its dialect gives it.
-
-    The source is one operation on the pattern's inputs, in order, whose
-    results are the pattern's outputs.  The target must be the operation's
-    definition on those inputs.  Attributes are metadata and are not compared.
-    """
-
-    def verdict(status, detail):
-        return RuleResult(rule.id, "structural", status, detail)
-
-    if not encoding.is_identity or rule.callee is not None or len(rule.source.operations) != 1:
-        return verdict("REFUTED", "an unfold rule replaces one operation under the identity encoding")
-    (op,) = rule.source.operations
-    if (
-        op.hosts
-        or op.operands != tuple(ValueRef("arg", i) for i in range(len(rule.source.inputs)))
-        or rule.source.outputs != tuple(ValueRef("result", 0, slot) for slot in range(len(op.result_types)))
-    ):
-        return verdict("REFUTED", "an unfold rule's source must be one operation and its whole boundary")
-    try:
-        definition = definition_pattern(op, rule.source.inputs)
-    except ValueError as exc:
-        return verdict("REFUTED", f"{op.name} has no valid definition: {exc}")
-    if definition is None:
-        return verdict("REFUTED", f"{op.name} has no definition")
-    if _without_attributes(rule.target) != _without_attributes(definition):
-        return verdict("REFUTED", f"the target is not the definition of {op.name}")
-    return verdict("VERIFIED", f"the definition of {op.name}")
 
 
 def _circuit_rule(rule: Rule, encoding: Encoding) -> CircuitRule | RuleResult:
@@ -223,8 +148,6 @@ def check_structural_rule(
         return _circuit_rule(rule, encoding)
     if rule.kind == "unsupported":
         return verdict("UNSUPPORTED", "no rule verifier supports this rewrite shape")
-    if rule.kind == "unfold":
-        return _unfold(rule, encoding)
     if rule.kind in ("preparation", "measurement", "encoder", "fixup"):
         try:
             return project_instrument(rule, source, target, encoding, target_hosts=target_hosts)
@@ -232,8 +155,6 @@ def check_structural_rule(
             return verdict("UNSUPPORTED", str(exc))
         except (ValueError, KeyError) as exc:
             return verdict("REFUTED", str(exc))
-    if rule.kind == "widening" and _is_preparation(rule.source):
-        return _encoded_preparation(rule, encoding)
     if rule.kind == "widening":
         if (
             encoding.is_identity

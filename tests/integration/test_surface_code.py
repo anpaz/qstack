@@ -11,8 +11,6 @@ from qstack.passes import (
     SurfaceCodeLowering,
     inject_syndrome_extraction,
     lower_cliffords_to_atoms,
-    lower_encodings,
-    lower_factories,
     lower_surface_code,
     lower_t_injection,
 )
@@ -177,7 +175,7 @@ def test_prepare_one_with_t_injection_and_recursive_calls():
     registry.selector("repeat_until_one")(lambda bits: "0" if bits[0] else "1")
     scheduled = inject_syndrome_extraction(lower_t_injection(step, registry))
     encoded = lower_surface_code(scheduled, registry, distance=3)
-    atoms = lower_cliffords_to_atoms(lower_encodings(lower_factories(encoded)))
+    atoms = lower_cliffords_to_atoms(encoded)
     assert not any(op.name.startswith(("qec.", "magic.", "cliffords.")) for op in atoms.module.walk())
 
 

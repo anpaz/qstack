@@ -4,10 +4,9 @@ import pytest
 from xdsl.dialects.builtin import StringAttr
 
 from qstack.compilation import module_text, parse_module
-from qstack.dialect.core import KernelOp, SelectorOp
+from qstack.dialect.core import CallOp, KernelOp, SelectorOp
 from qstack.dialect.magic import TOp, TStateOp
-from qstack.dialect.qec import FactoryOp
-from qstack.passes import PassError, inject_syndrome_extraction, lower_steane, lower_t_injection
+from qstack.passes import inject_syndrome_extraction, lower_steane, lower_t_injection
 from qstack.passes import t_injection
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.runtime.analysis import check_stim_compatible
@@ -170,34 +169,32 @@ def test_steane_after_injection_encodes_the_magic_states():
     step = lower_steane(injected, registry)
     text = module_text(step.module)
     assert module_text(parse_module(text)) == text
-    encoded = [op for op in step.module.walk() if isinstance(op, FactoryOp)]
-    assert len(encoded) == 4
-    assert all(op.preparation.data == "magic.t_state" and len(op.results) == 7 for op in encoded)
-    assert all(op.encoding == step.witness.encoding for op in encoded)
+    # Each magic state is prepared unencoded and encoded by one kernel the pass adds.
+    states = [op for op in step.module.walk() if isinstance(op, TStateOp)]
+    assert len(states) == 4
+    for state in states:
+        (use,) = state.result.uses
+        assert isinstance(use.operation, CallOp) and use.operation.callee.root_reference.data == "__qstack_encode_2"
+        assert len(use.operation.results) == 7
+    assert "__qstack_encode_2" in step.witness.introduced_kernels
 
     report = _check_step(step)
     assert report.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
-    (widening,) = (rule for rule in step.witness.rules if rule.source.operations[0].name == "magic.t_state")
-    (verdict,) = (item for item in report.rules if item.rule == widening.id)
-    assert (verdict.status, verdict.detail) == ("VERIFIED", "preparation encoded under the step's encoding")
+    (encoder,) = (rule for rule in step.witness.rules if rule.kind == "encoder")
+    (verdict,) = (item for item in report.rules if item.rule == encoder.id)
+    assert (verdict.status, verdict.backend) == ("VERIFIED", "pauliverse")
+    assert "__qstack_encode_2" in verdict.covered_kernels
 
-    # A target that names another preparation, or another code, is refuted.
-    (op,) = widening.target.operations
-    for name, value in (("preparation", '"magic.t"'), ("logical_z", '"-ZZZZZZZ"')):
-        properties = tuple(sorted({**dict(op.properties), name: value}.items()))
-        forged = replace(widening, target=replace(widening.target, operations=(replace(op, properties=properties),)))
+    # A target that skips the preparation, or calls a kernel the step did not add, is refuted.
+    state, call = encoder.target.operations
+    main = tuple(sorted({**dict(call.properties), "callee": "@main"}.items()))
+    for operations in ((call,), (state, replace(call, properties=main))):
+        forged = replace(encoder, target=replace(encoder.target, operations=operations))
         checked = check_structural_rule(forged, injected.module, step.module, step.witness.encoding)
-        assert checked.status == "REFUTED"
+        assert checked.status in ("REFUTED", "UNSUPPORTED")
 
-    # Each magic state is prepared encoded, so the program still always measures 1.
+    # Each magic state is encoded by the kernel, so the program still always measures 1.
     assert {tuple(Machine(num_qubits=14, registry=registry).single_shot(step)) for _ in range(5)} == {(1,)}
-
-
-def test_a_factory_is_not_encoded_again():
-    registry = CallbackRegistry()
-    step = lower_steane(lower_t_injection(compile_qasm(FOUR_T), registry), registry)
-    with pytest.raises(PassError, match="qec.factory: its state is already encoded"):
-        lower_steane(step, registry)
 
 
 def test_a_call_whose_callee_gains_the_selector_is_an_identity():

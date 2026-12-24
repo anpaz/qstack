@@ -27,7 +27,6 @@ from qstack.dialect.core import (
     SelectorOp,
     UnitaryGateOp,
 )
-from qstack.dialect.core import EncodeOp
 
 PASS_HISTORY_ATTR = "qstack.pass_history"
 
@@ -82,7 +81,7 @@ def _check_definition(op: Operation) -> None:
 
 def _check_kernel_body_ops(kernel: KernelOp) -> None:
     block = kernel.body.blocks[0]
-    allowed = (UnitaryGateOp, DerivedOp, EncodeOp, AllocOp, MeasureOp, DecodeOp, SelectOp, CallOp, ReturnOp)
+    allowed = (UnitaryGateOp, DerivedOp, AllocOp, MeasureOp, DecodeOp, SelectOp, CallOp, ReturnOp)
     for op in block.ops:
         if not isinstance(op, allowed):
             raise LinearityError(f"kernel @{kernel.sym_name.data} contains forbidden operation {op.name}")

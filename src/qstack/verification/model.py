@@ -201,7 +201,6 @@ RuleKind = Literal[
     "insertion",
     "gate",
     "inline",
-    "unfold",
     "preparation",
     "measurement",
     "widening",

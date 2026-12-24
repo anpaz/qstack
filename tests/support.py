@@ -18,8 +18,6 @@ from qstack.passes import (
     Rep3BitLowering,
     Rep3PhaseLowering,
     inject_syndrome_extraction,
-    lower_encodings,
-    lower_factories,
     lower_rep3_bit,
     lower_steane,
     lower_surface_code,
@@ -163,18 +161,17 @@ def prepare_one_example():
     return optimize_cliffords(InlineCalls({"rotate"}).run(step))
 
 
-def t_factory_steps(distance, rounds=True):
-    """The prepare_one example in the surface code: the step that unfolds its factories, and the encoder step."""
+def t_state_step(distance, rounds=True):
+    """The prepare_one example in the surface code, whose magic state the code pass encodes with its encoder kernel."""
     registry = CallbackRegistry()
     registry.selector("repeat_until_one")(lambda bits: "0" if bits[0] else "1")
     injected = lower_t_injection(prepare_one_example(), registry)
     scheduled = inject_syndrome_extraction(injected) if rounds else injected
-    factory_step = lower_factories(lower_surface_code(scheduled, registry, distance=distance))
-    return factory_step, lower_encodings(factory_step)
+    return lower_surface_code(scheduled, registry, distance=distance)
 
 
-def t_factory_verdict(step, kind, backends=None):
-    """The step's status, and the status and backend of its one rule of ``kind``."""
+def encoder_verdict(step, backends=None):
+    """The step's status, and the status and backend of its one encoder rule."""
     report = _check_step(step, backends=backends, cache=False)
-    verdict = verdict_of(report, step, kind)
+    verdict = verdict_of(report, step, "encoder")
     return report.status, verdict.status, verdict.backend

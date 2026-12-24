@@ -26,8 +26,8 @@ from tests.support import (
     logical_one,
     lower_rounds,
     round_verdicts,
-    t_factory_steps,
-    t_factory_verdict,
+    encoder_verdict,
+    t_state_step,
     tag_rounds_with,
 )
 
@@ -188,11 +188,10 @@ def test_a_wrong_destabilizer_is_refuted_in_preparation(mistake, monkeypatch):
 
 
 @pytest.mark.parametrize(("distance", "rounds"), [(3, True), (7, False)])
-def test_the_t_factory_unfolds_then_encodes_and_both_steps_verify(distance, rounds):
+def test_the_surface_code_encodes_the_magic_state_with_a_kernel_it_adds(distance, rounds):
     # At d = 7 every extraction is 84 check claims, so the large code runs without them.
-    factory_step, encoder_step = t_factory_steps(distance, rounds)
-    assert t_factory_verdict(factory_step, "unfold") == ("VERIFIED", "VERIFIED", "structural")
-    assert t_factory_verdict(encoder_step, "encoder") == ("VERIFIED", "VERIFIED", "pauliverse")
+    step = t_state_step(distance, rounds)
+    assert encoder_verdict(step) == ("VERIFIED_MODULO_CLASSICAL_OBLIGATIONS", "VERIFIED", "pauliverse")
 
 
 def test_a_round_whose_select_is_not_tagged_is_unsupported(monkeypatch):

@@ -13,12 +13,10 @@ from qstack.dialect.cliffords import ZOp
 from qstack.passes import (
     SteaneLowering,
     lower_cliffords_to_atoms,
-    lower_encodings,
-    lower_factories,
     lower_surface_code,
     lower_t_injection,
 )
-from qstack.passes import encodings, t_injection
+from qstack.passes import base, t_injection
 from qstack.passes.cliffords2h2 import CliffordsToH2Lowering
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface import compile_qasm
@@ -50,36 +48,33 @@ def test_a_chain_through_t_injection_carries_the_selector_obligation():
     assert [obligation.kind for obligation in atoms.obligations] == ["selector"]
 
 
-def test_the_factory_encoder_and_atoms_steps_verify_and_run():
+def test_the_encoder_and_atoms_steps_verify_and_run():
     registry = CallbackRegistry()
-    factory_step = lower_factories(steane_step(registry))
-    encoder_step = lower_encodings(factory_step)
-    atoms = lower_cliffords_to_atoms(encoder_step)
-    for result, kind, backend in (
-        (factory_step, "unfold", ("structural",)),
+    encoded = steane_step(registry)
+    atoms = lower_cliffords_to_atoms(encoded)
+    for result, status, kind, backend in (
         # The first installed backend that decides the rule checks it.
-        (encoder_step, "encoder", ("pauliverse", "qcec", "quivalence")),
-        (atoms, "preparation", ("quivalence",)),
+        (encoded, "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS", "encoder", ("pauliverse", "qcec", "quivalence")),
+        (atoms, "VERIFIED", "preparation", ("quivalence",)),
     ):
         report = _check_step(result)
-        assert report.status == "VERIFIED"
+        assert report.status == status
         verdict = verdict_of(report, result, kind)
         assert (verdict.status, len(verdict.sites)) == ("VERIFIED", 4)
         assert verdict.backend in backend
     # The atoms step builds each one-qubit magic state from sx and rz.
     assert not any(op.name == "magic.t_state" for op in atoms.module.walk())
-    # Each magic state is built encoded, so the program still always measures 1.
-    assert {tuple(Machine(num_qubits=14, registry=registry).single_shot(encoder_step)) for _ in range(3)} == {(1,)}
+    # Each magic state is encoded by the kernel, so the program still always measures 1.
+    assert {tuple(Machine(num_qubits=14, registry=registry).single_shot(encoded)) for _ in range(3)} == {(1,)}
 
 
 @pytest.mark.parametrize("change", ["drop-a-gate", "wrong-seed"])
 def test_a_wrong_encoder_is_refuted(change, monkeypatch):
-    gates = encodings.encoder(SteaneLowering.encoding)
+    gates = base.encoder(SteaneLowering.encoding)
     wrong = gates[:-1] if change == "drop-a-gate" else (("S", (0,)), *gates)
-    monkeypatch.setattr(encodings, "encoder", lambda encoding: wrong)
-    source = lower_factories(steane_step(CallbackRegistry()))
+    monkeypatch.setattr(base, "encoder", lambda encoding: wrong)
     with pytest.raises(VerificationError) as refused:
-        lower_encodings(source)
+        steane_step(CallbackRegistry())
     step = refused.value.result
     report = _check_step(step, cache=False)
     assert report.status == "REFUTED"
@@ -92,16 +87,16 @@ def test_encoder_width_is_decided_by_each_plugin(tmp_path):
     quivalence = pytest.importorskip("quivalence")
     registry = CallbackRegistry()
     injected = lower_t_injection(compile_qasm(FOUR_T), registry)
-    step = lower_encodings(lower_factories(lower_surface_code(injected, registry, distance=3)))
+    step = lower_surface_code(injected, registry, distance=3)
     artifact = tmp_path / "surface-encoder.json"
     step.save(artifact)
     (rule,) = (r for r in step.witness.rules if r.kind == "encoder")
 
     def plugin(name, limit):
         def check(payload):
-            # The rule names a code and no state, so every factory in the code shares it.
+            # The rule names a code and no state, so every magic state in the code shares it.
             assert payload["source"] == {
-                "name": "qstack.encode",
+                "name": "__qstack_encode_2",
                 "inputs": 1,
                 "encoding": payload["source"]["encoding"],
             }

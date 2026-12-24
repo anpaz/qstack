@@ -4,8 +4,6 @@ from qstack.dialect.cliffords import CxOp, CzOp, HOp, SOp, XOp, YOp, ZOp
 from qstack.dialect.h2 import RzOp, U1Op, ZzOp
 from qstack.passes import (
     inject_syndrome_extraction,
-    lower_encodings,
-    lower_factories,
     lower_steane,
     lower_t_injection,
 )
@@ -100,7 +98,7 @@ def test_prepare_one_through_steane_to_h2_verifies_and_runs() -> None:
     registry.selector("repeat_until_one")(lambda bits: "0" if bits[0] == 1 else "1")
     step = lower_t_injection(prepare_one_example(), registry)
     step = lower_steane(inject_syndrome_extraction(step), registry)
-    h2 = lower_cliffords_to_h2(lower_encodings(lower_factories(step)))
+    h2 = lower_cliffords_to_h2(step)
 
     assert h2.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
     assert h2.report.status == "VERIFIED"

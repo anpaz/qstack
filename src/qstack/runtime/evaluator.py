@@ -8,7 +8,6 @@ from xdsl.dialects.builtin import ModuleOp
 from xdsl.ir import Block, Operation, SSAValue
 
 from qstack.dialect import BitType
-from qstack.dialect.cliffords import CxOp, HOp, SOp, ZOp
 from qstack.dialect.core import (
     AllocOp,
     CallOp,
@@ -16,13 +15,10 @@ from qstack.dialect.core import (
     DerivedOp,
     KernelOp,
     MeasureOp,
-    QubitType,
     ReturnOp,
     SelectOp,
     UnitaryGateOp,
 )
-from qstack.dialect.core import EncodeOp
-from qstack.encoding import Encoding, encoder
 from qstack.runtime.cpu import CPU
 from qstack.runtime.noise import NoiseChannel
 from qstack.runtime.qpu import GateApplication, QPU, QPUProtocol
@@ -50,7 +46,6 @@ class ModuleEvaluator:
         self._cpu = cpu if cpu is not None else CPU(registry)
         self._kernels = {op.sym_name.data: op for op in module.body.ops if isinstance(op, KernelOp)}
         self._definitions: dict[int, tuple[Block, list[Operation], list[SSAValue]]] = {}
-        self._encoders: dict[Encoding, list[tuple[UnitaryGateOp, tuple[int, ...]]]] = {}
 
     def run_main(self) -> list[int]:
         """Run ``qstack.kernel @main`` from fresh quantum/classical state."""
@@ -87,9 +82,6 @@ class ModuleEvaluator:
             return
         if isinstance(op, DerivedOp):
             self._run_definition(op, env)
-            return
-        if isinstance(op, EncodeOp):
-            self._encode(op, env)
             return
         if isinstance(op, MeasureOp):
             env[op.result] = self._qpu.measure(env.pop(op.qubit))
@@ -128,28 +120,6 @@ class ModuleEvaluator:
             self._dispatch(inner, env)
         for result, output in zip(op.results, outputs, strict=True):
             env[result] = env.pop(output)
-
-    def _encode(self, op: EncodeOp, env: dict[SSAValue, Any]) -> None:
-        """Apply the code's encoder to each input and ``n - 1`` fresh qubits.
-
-        Any circuit that applies ``E`` gives the same state; this one is the
-        encoder :func:`qstack.encoding.encoder` synthesizes from the code.
-        """
-        encoding = op.encoding
-        gates = self._encoders.get(encoding)
-        if gates is None:
-            wire = Block(arg_types=[QubitType()]).args[0]
-            kinds = {"H": HOp, "S": SOp, "Z": ZOp, "CX": CxOp}
-            gates = [(kinds[name](*(wire,) * len(targets)), targets) for name, targets in encoder(encoding)]
-            self._encoders[encoding] = gates
-        outputs = []
-        for operand in op.qubits:
-            wires = [env.pop(operand), *(self._qpu.allocate() for _ in range(encoding.physical_qubits - 1))]
-            for gate, targets in gates:
-                self._qpu.apply_gate(GateApplication(op=gate, qubits=tuple(wires[target] for target in targets)))
-            outputs.extend(wires)
-        for result, wire in zip(op.results, outputs, strict=True):
-            env[result] = wire
 
     def _apply_gate(self, op: UnitaryGateOp, env: dict[SSAValue, Any]) -> None:
         operands = list(op.operands)

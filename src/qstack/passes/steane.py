@@ -3,7 +3,7 @@
 Each source qubit becomes an ordered group of seven target qubits.  Fresh
 groups are prepared as encoded logical zero and Clifford gates act transversally;
 logical S is S then Z on every qubit.  A preparation, such as a magic state,
-becomes a ``qec.factory`` for a later pass to implement.
+is kept unencoded and encoded by a kernel the pass adds.
 Each logical syndrome extraction measures each check in turn, the Z checks
 first, and applies the check's destabilizer when it gives 1; it does not
 correct errors.  Measurement produces seven physical bits and returns one
@@ -95,8 +95,8 @@ class SteaneLowering(StabilizerCodePass):
     """Realize each source qubit as a seven-qubit Steane group.
 
     The pass prepares encoded zero at each allocation, applies the
-    supported logical Cliffords transversally, widens each preparation into
-    the encoded state it must prepare, and lowers each logical
+    supported logical Cliffords transversally, encodes each other
+    preparation with its encoder kernel, and lowers each logical
     syndrome extraction to per-check measurements and fixups. Logical measurement measures every
     qubit in the group and invokes the generated decoder.
     """
