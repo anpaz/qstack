@@ -115,19 +115,18 @@ def test_rep3_lowers_explicit_syndrome_operations(lowering):
     verdicts = {result.rule: result for result in report.rules}
     claims = {rule.id: sum(claim.rule == rule.id for claim in step.witness.claims) for rule in step.witness.rules}
 
-    # Each extraction is the identity followed by one fixup per check.
-    (identity,) = (rule for rule in step.witness.rules if rule.kind == "gate" and not rule.target.operations)
-    assert [op.name for op in identity.source.operations] == [SyndromeExtractionOp.name]
-    rounds = [rule for rule in step.witness.rules if rule.kind == "fixup"]
-    assert len(rounds) == 2
-    for rule in rounds:
-        assert not rule.source.operations
-        assert rule.case_tags == (CaseTag(0, "done", ((0, 0),)), CaseTag(0, "fixup", ((0, 1),)))
-        assert claims[rule.id] == claims[identity.id] == 2
-        verdict = verdicts[rule.id]
-        assert verdict.status == "VERIFIED"
-        (selector,) = verdict.obligations
-        assert (selector.kind, selector.outcomes) == ("selector", {"0": "done", "1": "fixup"})
+    # Each extraction is one fixup claim, its round: one select per check.
+    (round_,) = (rule for rule in step.witness.rules if rule.kind == "fixup")
+    assert [op.name for op in round_.source.operations] == [SyndromeExtractionOp.name]
+    assert round_.case_tags == tuple(
+        tag for index in range(2) for tag in (CaseTag(index, "done", ((0, 0),)), CaseTag(index, "fixup", ((0, 1),)))
+    )
+    assert claims[round_.id] == 2
+    verdict = verdicts[round_.id]
+    assert verdict.status == "VERIFIED"
+    assert [(selector.kind, selector.outcomes) for selector in verdict.obligations] == [
+        ("selector", {"0": "done", "1": "fixup"})
+    ] * 2
     assert report.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
     assert {obligation.kind for item in report.rules for obligation in item.obligations} == {"decoder", "selector"}
     assert all(kernel.status == "VERIFIED" for kernel in report.kernels)

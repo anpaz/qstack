@@ -5,9 +5,9 @@ builds the circuits that measure them and the fixups that follow: one helper
 kernel per check, which measures it, and one per check that applies its
 destabilizer, a Pauli that flips that check and no other and leaves the
 logical state alone.  ``StabilizerCodePass`` is the parent of the code
-passes: it turns each logical syndrome extraction into one fixup claim per
-check, tags the cases of every select it introduces, and states what each
-measurement's decoder returns.
+passes: it turns each logical syndrome extraction into one fixup claim, a
+round with one select per check, tags the cases of every select it
+introduces, and states what each measurement's decoder returns.
 """
 
 from __future__ import annotations
@@ -164,40 +164,34 @@ class StabilizerChecks:
         return operations, tuple(data)
 
     def claims(self, source: SyndromeExtractionOp, group: QubitGroup, context: LoweringContext) -> list[Replacement]:
-        """Return the claims that implement one extraction: the identity, then one fixup per check.
+        """Return the one fixup claim that implements an extraction: its whole round.
 
-        The extraction's matrix is the identity, so its claim is a gate rule
-        with an empty target.  Each check is then inserted as a fixup claim
-        against the identity, which measures the check and applies its
-        destabilizer if it gives 1.  In the code space every check gives 0.
+        The round measures each check in turn and, after each, a one-bit
+        select applies that check's destabilizer if it gives 1.  The
+        extraction's matrix is the identity, and in the code space every
+        check gives 0.
 
-        The fixup claims come tagged, and the last check's fixup carries the
-        source operation's attributes.
+        The claim's tags name both cases of every select, and the round's last
+        operation carries the source operation's attributes.
         """
         (value,), (result,) = source.operands, source.results
         selector = context.compiler_callbacks["fix_check"].sym_name.data
-        last = len(self.destabilizers) - 1
-        claims = [Replacement((source,), (), ((value, group),), ((result, group),), kind="gate")]
-        for index in range(len(self.destabilizers)):
-            operations, data = self.round(claims[-1].outputs[0][1].qubits, context, (index,))
-            for op in operations:
-                op.location = source.location
-            if index == last:
-                # As in other lowerings, the operation that produces the final
-                # representation carries the source operation's attributes.
-                operations[-1].attributes.update(source.attributes)
-            outputs = ((result, QubitGroup(data)),)
-            claims.append(
-                Replacement(
-                    (),
-                    tuple(operations),
-                    claims[-1].outputs,
-                    outputs,
-                    check_tags(operations, selector),
-                    kind="fixup",
-                )
+        operations, data = self.round(group.qubits, context, range(len(self.destabilizers)))
+        for op in operations:
+            op.location = source.location
+        # As in other lowerings, the operation that produces the final
+        # representation carries the source operation's attributes.
+        operations[-1].attributes.update(source.attributes)
+        return [
+            Replacement(
+                (source,),
+                tuple(operations),
+                ((value, group),),
+                ((result, QubitGroup(data)),),
+                check_tags(operations, selector),
+                kind="fixup",
             )
-        return claims
+        ]
 
     def register_callbacks(self, registry: CallbackRegistry) -> None:
         """Install the stateless selector that returns a check's bit as the case to run."""

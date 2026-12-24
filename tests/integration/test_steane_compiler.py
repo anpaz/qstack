@@ -46,17 +46,13 @@ def test_steane_witness_records_fixups_and_introduced_kernels(tmp_path) -> None:
     assert len(witness.introduced_kernels) == 13
     assert {claim.kernel for claim in witness.claims} == {"main"}
 
-    # The extraction becomes the identity, followed by one insertion per check.
-    (identity,) = (
-        rule for rule in witness.rules if [op.name for op in rule.source.operations] == ["qec.syndrome_extraction"]
-    )
-    assert identity.kind == "gate" and not identity.target.operations
+    # The extraction becomes one fixup claim, its round: one select per check.
     corrections = [rule for rule in witness.rules if rule.kind == "fixup"]
-    assert len(corrections) == 6
-    assert all(not rule.source.operations for rule in corrections)
-    assert all(sum(op.name == "qstack.select" for op in rule.target.operations) == 1 for rule in corrections)
-    assert all(
-        rule.case_tags == (CaseTag(0, "done", ((0, 0),)), CaseTag(0, "fixup", ((0, 1),))) for rule in corrections
+    (round_,) = corrections
+    assert [op.name for op in round_.source.operations] == ["qec.syndrome_extraction"]
+    assert sum(op.name == "qstack.select" for op in round_.target.operations) == 6
+    assert round_.case_tags == tuple(
+        tag for index in range(6) for tag in (CaseTag(index, "done", ((0, 0),)), CaseTag(index, "fixup", ((0, 1),)))
     )
 
     report = _check_step(loaded, backends=())

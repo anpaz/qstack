@@ -223,12 +223,13 @@ def test_a_claim_unlike_its_rules_reference_site_is_still_refuted(monkeypatch):
     monkeypatch.setattr(witness_check, "CHECK_REFERENCES", False)
     step = lower_surface_code(inject_syndrome_extraction(bell("Z")), CallbackRegistry(), distance=3)
     witness = step.witness
-    fixups = [rule.id for rule in witness.rules if rule.kind == "fixup"]
+    by_source = {tuple(op.name for op in rule.source.operations): rule.id for rule in witness.rules}
+    round_, h = by_source[("qec.syndrome_extraction",)], by_source[("cliffords.h",)]
     claims = list(witness.claims)
-    # A later claim of one check's fixup, renamed as another check's whose reference site comes first.
-    first = next(index for index, claim in enumerate(claims) if claim.rule == fixups[1])
-    later = next(index for index, claim in enumerate(claims) if claim.rule == fixups[0] and index > first)
-    claims[later] = replace(claims[later], rule=fixups[1])
+    # A later claim of a round, renamed as the H rule, whose reference site comes first.
+    first = next(index for index, claim in enumerate(claims) if claim.rule == h)
+    later = next(index for index, claim in enumerate(claims) if claim.rule == round_ and index > first)
+    claims[later] = replace(claims[later], rule=h)
     forged = CompilationResult.from_step(step.source, step.module, replace(witness, claims=tuple(claims)))
     report = _check_step(forged, cache=False)
     assert report.status == "REFUTED" and "does not instantiate rule" in report.detail

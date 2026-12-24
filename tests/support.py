@@ -6,6 +6,7 @@ an installed verifier.
 """
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -134,10 +135,11 @@ def steane_step(registry):
 
 
 def tag_rounds_with(monkeypatch, tags):
-    """Make rep3's check rounds tag their selects with ``tags``."""
+    """Make rep3's check rounds tag every select with ``tags``, which name select 0."""
 
     def check_tags(operations, selector):
-        return tags if any(isinstance(op, SelectOp) for op in operations) else ()
+        selects = sum(isinstance(op, SelectOp) for op in operations)
+        return tuple(replace(tag, select=index) for index in range(selects) for tag in tags)
 
     monkeypatch.setattr(stabilizer_code, "check_tags", check_tags)
 

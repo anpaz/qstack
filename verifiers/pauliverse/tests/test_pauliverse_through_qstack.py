@@ -116,21 +116,16 @@ qubit[2] q; bit[2] c;
     }
     assert by_op[f"cliffords.{gate.split()[0]}"].backend == "pauliverse"
 
-    # Each check has its own claim, whose select runs the destabilizer when the check gives 1.
-    rounds = [verdicts[rule.id] for rule in step.witness.rules if rule.kind == "fixup"]
-    assert len(rounds) == 6
-    for fixup in rounds:
-        assert fixup.backend == "pauliverse"
-        (selector,) = fixup.obligations
-        assert (selector.kind, selector.symbol, selector.outcomes) == (
-            "selector",
-            "steane.2:fix_check",
-            {"0": "done", "1": "fixup"},
-        )
-        assert {case.label: case.detail for case in fixup.cases} == {
-            "done": "keeps the logical action when bit 0 is 0",
-            "fixup": "keeps the logical action when bit 0 is 1",
-        }
+    # Each round is one claim, with one select per check that runs its destabilizer when the check gives 1.
+    (fixup,) = (verdicts[rule.id] for rule in step.witness.rules if rule.kind == "fixup")
+    assert fixup.backend == "pauliverse"
+    assert [(selector.kind, selector.symbol, selector.outcomes) for selector in fixup.obligations] == [
+        ("selector", "steane.2:fix_check", {"0": "done", "1": "fixup"})
+    ] * 6
+    assert [(case.label, case.detail) for case in fixup.cases] == [
+        ("done", "keeps the logical action when bit 0 is 0"),
+        ("fixup", "keeps the logical action when bit 0 is 1"),
+    ] * 6
     assert all(kernel.status == "VERIFIED" for kernel in report.kernels)
 
     # The decoder's obligation is its premise about logical Z, not a table.
