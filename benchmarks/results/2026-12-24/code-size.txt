@@ -1,0 +1,22 @@
+ 2,334  Checker: claim graphs, rule projection, syntactic rule checks, verdicts, cache
+   818  Dialects: the core operations, and each instruction set's matrices and definitions
+   193  Validation
+   188  Steps: printing, hashing, saving and loading
+   663  Frontend: parser, grammar, include files, translation
+ 2,515  Pass framework, passes, witness builder
+ 1,624  Runtime, diagrams, docket
+   233  Description of codes (encoding.py)
+   443  Backend: Pauliverse
+   374  Backend: Quivalence
+   174  Backend: QCEC
+
+    80  passes/cliffords2atoms.py
+    82  passes/cliffords2h2.py
+   135  passes/surface_code.py
+   195  passes/steane.py
+   132  passes/rep3_bit.py
+   150  passes/rep3_phase.py
+   327  passes/stabilizer_code.py
+ 8,638  all of qstack's Python
+   991  all three backends
+not counted: __init__.py (0), jupyter.py (31), passes/__init__.py (73), verification/__init__.py (42)

@@ -1,0 +1,37 @@
+# Benchmarks
+
+Scripts that reproduce the measurements and experiments the thesis reports. Run them from the repository root, with qstack installed and the Pauliverse and Quivalence backends installed ([Installation instructions](../README.md#optional-verifiers)):
+
+```
+python benchmarks/<script>.py
+```
+
+Counts of rules, claims and qubits, verdicts and outcomes are exact. Times vary from machine to machine and from run to run.
+
+| Script | Thesis | What it shows |
+| --- | --- | --- |
+| `code_size.py` | Ch. 9, the table of what the guarantee rests on, and the pass sizes | qstack's code by its role in the guarantee, in lines that are neither blank nor comments, docstrings included |
+| `encoder_check.py` | Ch. 9, how magic states are built | The time Pauliverse takes to check the surface code's encoder kernel at distances 3 to 9, with the kernel's qubits and gates |
+| `prepare_one_log.py` | Ch. 9, the step log of `prepare_one` | Each step from `toy` gates through the Steane code to `atoms` gates, with no cached verdicts: verdict, rules, compile and check times |
+| `wrong_handler.py` | Ch. 9, writing a pass | A handler that lowers `x` to one `sx` is refuted at its rule, and every other rule verifies |
+| `across_layers.py` | Ch. 10, verified compilation across layers | `prepare_one` through the Steane code to `atoms` and `h2` gates and through the surface code at distance 3; the Steane code stacked on itself; the two repetition codes stacked. Verdicts, claims and rules by kind, gates, and outcomes of the programs that can be run |
+| `broken_passes.py` | Ch. 10, the checker catches errors | Passes broken in one place each (Steane's S, T-injection's correction and tags, the encoder kernel, the rounds' tags and destabilizers, the surface code's preparation): the rules refuted, by which backend, and the outcomes of two of them compiled unchecked |
+| `rep3_defect.py` | Ch. 10, the checker catches errors | The bit-flip code's H rule is refuted, while the program compiled without a backend returns the right outcome on every shot |
+| `wrong_syndrome_extraction.py` | Ch. 10, the checker catches errors | Changes to a Steane check circuit: two are refuted, and one that measures another stabilizer verifies |
+| `ghz.py` | Ch. 10, scale and cost | GHZ states through the surface code at growing distance and number of patches: qubits, rules, claims, times, and outcomes in Stim |
+| `quops.py` | Ch. 10, beyond testing and cost | Circuits with the layer structure of QUOPS (arXiv:2609.12146), each rotation replaced by T, S, X, Y or Z, through T-injection and the surface code to atoms gates, at growing width, depth and distance: rules, claims, times |
+
+`ghz.py` and `quops.py` compile each program with an empty verdict cache (`support.cold_cache` points `XDG_CACHE_HOME` at a fresh directory) and, with `--warm`, again with the verdicts the first run left. With `--csv`, they also write their rows to a file. The thesis's runs:
+
+```
+python benchmarks/ghz.py --distances 3 5 7 --patches 2 4 8 16 --warm --shots 16 --csv ghz.csv
+python benchmarks/quops.py --widths 4 8 16 32 --layers 4 --distances 3 --warm --csv quops-width.csv
+python benchmarks/quops.py --widths 8 --layers 4 8 16 32 --distances 3 --warm --csv quops-layers.csv
+python benchmarks/quops.py --widths 4 --layers 4 --distances 3 5 7 --warm --csv quops-distance.csv
+```
+
+`results/2026-12-17/` holds the rows of the thesis's runs, the GHZ log with the Stim outcomes, and `machine.txt`, the machine and the versions of qstack, the backends and Stim they ran with.
+
+`results/2026-12-19/` holds the output of the other scripts of Chapter 10, run with `across_layers.py steane --shots 20`, `across_layers.py surface stack repetition --shots 50`, `across_layers.py surface --surface-minutes 50`, `broken_passes.py`, `rep3_defect.py 1000`, `wrong_syndrome_extraction.py` and `wrong_handler.py`, with its own `machine.txt`. Outcomes sampled from a program that is not checked, such as the wrong T-injection correction's, differ from run to run.
+
+`results/2026-12-24/` holds a rerun of every script above, with the same arguments, after magic states moved to the encoder kernel (qstack `46085f4`): the rows of `ghz.py` and `quops.py`, the logs of the other scripts, the output of `code_size.py` and `encoder_check.py`, and its own `machine.txt`. It supersedes the two earlier folders for the thesis's numbers.

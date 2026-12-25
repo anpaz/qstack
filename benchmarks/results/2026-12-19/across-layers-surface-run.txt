@@ -1,0 +1,17 @@
+surface
+  qstack.toy-to-clifford-t             VERIFIED                                 rules=9    claims=16     compile=0.016   check=0.663
+  qstack.inline                        VERIFIED                                 rules=11   claims=19     compile=0.01    check=0.019
+  qstack.clifford-peephole             VERIFIED                                 rules=11   claims=24     compile=0.012   check=0.017
+  qstack.t-injection                   VERIFIED_MODULO_CLASSICAL_OBLIGATIONS    rules=10   claims=23     compile=0.016   check=0.022
+  qstack.inject-syndrome-extraction    VERIFIED                                 rules=12   claims=53     compile=0.021   check=0.025
+  qstack.surface-code                  VERIFIED_MODULO_CLASSICAL_OBLIGATIONS    rules=24   claims=269    compile=0.434   check=0.28
+  qstack.factories                     VERIFIED                                 rules=40   claims=853    compile=0.761   check=0.328
+  qstack.encodings                     VERIFIED                                 rules=41   claims=856    compile=0.869   check=0.323
+  qstack.cliffords-to-atoms            VERIFIED                                 rules=40   claims=1021   compile=3.099   check=1.265
+last step to atoms:
+  VERIFIED_MODULO_CLASSICAL_OBLIGATIONS; 1021 claims, 40 rules
+    identity       650 claims  33 rules  {'structural': 33}
+    gate           368 claims   6 rules  {'pauliverse': 6}
+    preparation      3 claims   1 rules  {'quivalence': 1}
+  1795 atoms. gates
+  one shot on 27 qubits did not finish within 50.0 minutes

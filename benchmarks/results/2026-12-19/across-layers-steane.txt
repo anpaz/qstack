@@ -1,0 +1,25 @@
+steane
+  qstack.toy-to-clifford-t             VERIFIED                                 rules=9    claims=16     compile=0.017   check=1.005
+  qstack.inline                        VERIFIED                                 rules=11   claims=19     compile=0.011   check=0.019
+  qstack.clifford-peephole             VERIFIED                                 rules=11   claims=24     compile=0.012   check=0.019
+  qstack.t-injection                   VERIFIED_MODULO_CLASSICAL_OBLIGATIONS    rules=10   claims=23     compile=0.017   check=0.023
+  qstack.inject-syndrome-extraction    VERIFIED                                 rules=12   claims=53     compile=0.021   check=0.025
+  qstack.steane                        VERIFIED_MODULO_CLASSICAL_OBLIGATIONS    rules=18   claims=161    compile=0.175   check=0.134
+  qstack.factories                     VERIFIED                                 rules=27   claims=489    compile=0.348   check=0.169
+  qstack.encodings                     VERIFIED                                 rules=28   claims=492    compile=0.315   check=0.14
+  qstack.cliffords-to-atoms            VERIFIED                                 rules=27   claims=585    compile=0.461   check=0.234
+  qstack.cliffords-to-h2               VERIFIED                                 rules=27   claims=585    compile=0.462   check=0.216
+last step to atoms:
+  VERIFIED_MODULO_CLASSICAL_OBLIGATIONS; 585 claims, 27 rules
+    identity       326 claims  21 rules  {'structural': 21}
+    gate           256 claims   5 rules  {'pauliverse': 5}
+    preparation      3 claims   1 rules  {'quivalence': 1}
+  1200 atoms. gates
+  outcomes in 20 shots on 15 qubits: {(1,): 20}
+last step to h2:
+  VERIFIED_MODULO_CLASSICAL_OBLIGATIONS; 585 claims, 27 rules
+    identity       326 claims  21 rules  {'structural': 21}
+    gate           256 claims   5 rules  {'pauliverse': 5}
+    preparation      3 claims   1 rules  {'quivalence': 1}
+  1142 h2. gates
+  outcomes in 20 shots on 15 qubits: {(1,): 20}

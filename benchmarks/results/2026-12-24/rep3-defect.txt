@@ -1,0 +1,4 @@
+source: {(1,): 1000}
+rep3_bit with no backend (UNSUPPORTED): {(1,): 1000}
+compilation step refuted: one or more rules were refuted
+  refuted by pauliverse: ['cliffords.h'] encoded Bell stabilizer ZZ is not preserved
