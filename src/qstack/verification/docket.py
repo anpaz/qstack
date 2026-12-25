@@ -14,7 +14,10 @@ from pathlib import Path
 from string import Template
 from typing import Sequence
 
-from xdsl.dialects.builtin import ModuleOp
+from xdsl.context import Context
+from xdsl.dialects.builtin import DictionaryAttr, ModuleOp, SymbolRefAttr
+from xdsl.parser import Parser
+from xdsl.utils.exceptions import ParseError
 
 from qstack.compilation import (
     CompilationResult,
@@ -22,9 +25,9 @@ from qstack.compilation import (
     module_text,
     parse_module,
 )
-from qstack.dialect.core import BitType
-from qstack.verification.model import Claim, KernelBoundary, Pattern, Rule, ValueRef, Witness
-from qstack.verification.patterns import QUBIT
+from qstack.dialect.core import BitType, CallOp, KernelOp, SelectOp
+from qstack.verification.model import Claim, KernelBoundary, Pattern, PatternOp, Rule, ValueRef, Witness
+from qstack.verification.patterns import QUBIT, extract_pattern
 from qstack.verification.plugins import RuleResult
 from qstack.verification.verifier import VerificationReport, _own_report
 from qstack.verification.witness_check import KernelResult, _callback_sources, _host_sequence, _kernels
@@ -45,7 +48,15 @@ class _Graph:
     def node(self, identifier: str, label: str, **attributes: str) -> None:
         self._add(identifier, label=label, **attributes)
 
+    def host(self, identifier: str, label: str) -> None:
+        self.node(identifier, label, style="dashed,filled", **{"class": "host"})
+
     def edge(self, source: str, target: str, label: str, kind: str, **attributes: str) -> None:
+        if kind == "bit":
+            # Two parallel lines around an unpainted one, as circuits draw classical wires.
+            attributes |= {"color": "black:invis:black", "arrowsize": "0.95"}
+        elif kind == "qubit":
+            attributes["penwidth"] = "1.7"
         self._add(f"{source} -> {target}", label=label, **{"class": kind}, **attributes)
 
     def _add(self, expression: str, **attributes: str) -> None:
@@ -86,7 +97,69 @@ def _wire_label(typ: str, width: int = 1) -> tuple[str, str]:
     return typ, "other"
 
 
-def _pattern_graph(pattern: Pattern) -> _Graph:
+def _symbol(value: object) -> str | None:
+    return value.root_reference.data if isinstance(value, SymbolRefAttr) else None
+
+
+def _called_kernels(op: PatternOp) -> dict[str, str]:
+    """The kernels a call or select leads to, by case label, or by ``""`` for a call."""
+    name = {"qstack.call": "callee", "qstack.select": "cases"}.get(op.name)
+    text = dict(op.properties).get(name) if name else None
+    if text is None:
+        return {}
+    try:
+        value = Parser(Context(), text).parse_attribute()
+    except ParseError:
+        # A refuted witness may record anything here; draw it without links.
+        return {}
+    targets = value.data if isinstance(value, DictionaryAttr) else {"": value}
+    return {label: symbol for label, target in targets.items() if (symbol := _symbol(target)) is not None}
+
+
+def _kernel_ref(name: str, kernel_links: dict[str, str]) -> str:
+    label = f"<code>@{escape(name)}</code>"
+    return f'<a href="#{kernel_links[name]}">{label}</a>' if name in kernel_links else label
+
+
+def _select_targets(pattern: Pattern, kernel_links: dict[str, str]) -> str:
+    """The kernel each case of a pattern's selects leads to; a select's box can hold only one link."""
+    rows = []
+    for op in pattern.operations:
+        if op.name != "qstack.select" or not (cases := _called_kernels(op)):
+            continue
+        targets = "".join(
+            f"<li><code>{escape(label)}</code> → {_kernel_ref(kernel, kernel_links)}</li>"
+            for label, kernel in cases.items()
+        )
+        callee = escape(dict(op.properties).get("callee", ""))
+        rows.append(f'<li>select <code>{callee}</code><ul class="sites">{targets}</ul></li>')
+    return f'<h4>Select targets</h4><ul class="sites">{"".join(rows)}</ul>' if rows else ""
+
+
+def _circuit(title: str, svg: str, pattern: Pattern, kernel_links: dict[str, str]) -> str:
+    return (
+        f'<section><h3>{title}</h3><div class="graph-frame" role="region" '
+        f'aria-label="{title}" tabindex="0">{svg}</div>{_select_targets(pattern, kernel_links)}</section>'
+    )
+
+
+def _circuit_view(circuits: str) -> str:
+    return f"""<div class="pattern-view">
+    <div class="patterns">{circuits}</div>
+    <button type="button" class="expand-patterns" aria-haspopup="dialog">Expand circuits</button>
+  </div>"""
+
+
+def _kernel_pattern(kernel: KernelOp, sources: dict[str, set[str]]) -> Pattern | None:
+    """A kernel's whole body as a pattern, or ``None`` if some of its operations never reach its return."""
+    block = kernel.body.block
+    try:
+        return extract_pattern(tuple(block.ops), block.args, (), sources)
+    except ValueError:
+        return None
+
+
+def _pattern_graph(pattern: Pattern, kernel_links: dict[str, str]) -> _Graph:
     graph = _Graph()
     values: dict[ValueRef, tuple[str, str]] = {}
     for i, typ in enumerate(pattern.inputs):
@@ -100,14 +173,16 @@ def _pattern_graph(pattern: Pattern) -> _Graph:
             for name, value in op.properties
             if name != "operand_segment_sizes" and (not is_select or name == "callee")
         ]
-        graph.node(f"op{i}", "\n".join([op.name.removeprefix("qstack."), *properties]))
+        callee = _called_kernels(op).get("") if op.name == "qstack.call" else None
+        attrs = {"href": f"#{kernel_links[callee]}"} if callee in kernel_links else {}
+        graph.node(f"op{i}", "\n".join([op.name.removeprefix("qstack."), *properties]), **attrs)
         for slot, typ in enumerate(op.result_types):
             values[ValueRef("result", i, slot)] = f"op{i}", typ
         for host in dict.fromkeys(op.hosts):
             label = _host_label(host)
             if host not in last_host:
                 last_host[host] = f"host{len(last_host)}"
-                graph.node(last_host[host], label, shape="oval")
+                graph.host(last_host[host], label)
             graph.edge(last_host[host], f"op{i}", label, "host")
             last_host[host] = f"op{i}"
 
@@ -237,7 +312,7 @@ def _claim_graph(
     for i, host in enumerate(dict.fromkeys((*source_hosts, *target_hosts))):
         label = _host_label(host)
         start = f"host{i}"
-        graph.node(start, label, shape="oval")
+        graph.host(start, label)
         old = source_hosts.get(host, ())
         new = target_hosts.get(host, ())
         sequences = ((label, old),) if old == new else ((f"{label} · source", old), (f"{label} · target", new))
@@ -276,20 +351,72 @@ def _navigation(label: str, entries: list[tuple[str, str, str]], extra: str = ""
 
 def _introduced_kernel_list(
     names: tuple[str, ...],
+    kernel_links: dict[str, str],
     results: dict[str, KernelResult],
     missing_status: str | None,
 ) -> str:
     if not names:
         return ""
     entries = "".join(
-        f"<li><code>@{escape(name)}</code> {_status(results[name].status if name in results else missing_status)}</li>"
+        f'<a href="#{kernel_links[name]}"><span>@{escape(name)}</span>'
+        f"{_status(results[name].status if name in results else missing_status)}</a>"
         for name in names
     )
     return (
         f'<details class="introduced-kernels"><summary>Introduced kernels ({len(names)})</summary>'
         '<p class="muted">These kernels have no source counterpart.</p>'
-        f'<ul class="sites">{entries}</ul></details>'
+        f"{entries}</details>"
     )
+
+
+def _introduced_kernel_panel(
+    name: str,
+    pattern: Pattern | None,
+    svg: str | None,
+    result: KernelResult | None,
+    users: list[str],
+    kernel_links: dict[str, str],
+    missing_status: str | None,
+) -> str:
+    if pattern is None or svg is None:
+        circuit = '<p class="muted">The circuit of this kernel is not available.</p>'
+    else:
+        circuit = _circuit_view(_circuit("Circuit", svg, pattern, kernel_links))
+    detail = f"<p>{escape(result.detail)}</p>" if result else ""
+    used_by = f'<ul class="sites">{"".join(users)}</ul>' if users else '<p class="muted">None recorded</p>'
+    return f"""
+<section class="panel" id="{kernel_links[name]}" data-panel tabindex="-1">
+  <div class="panel-heading"><h2>@{escape(name)}</h2>{_status(result.status if result else missing_status)}</div>
+  <p class="muted">Introduced kernel · no source counterpart</p>
+  {detail}
+  {circuit}
+  <h3>Used by</h3>
+  {used_by}
+</section>"""
+
+
+def _kernel_users(
+    module: ModuleOp | None,
+    rules: Sequence[Rule],
+    kernel_links: dict[str, str],
+    rule_links: dict[str, str],
+) -> dict[str, list[str]]:
+    """For each kernel, the rules whose target and the target kernels whose body call or select it."""
+    users: dict[str, dict[str, None]] = defaultdict(dict)
+    for rule in rules:
+        entry = f'<li>rule <a href="#{rule_links[rule.id]}">{escape(_rule_name(rule))}</a></li>'
+        for op in rule.target.operations:
+            for kernel in _called_kernels(op).values():
+                users[kernel][entry] = None
+    for name, body in _kernels(module).items() if module is not None else ():
+        entry = f"<li>kernel {_kernel_ref(name, kernel_links)}</li>"
+        for op in body.body.block.ops:
+            if isinstance(op, CallOp):
+                users[_symbol(op.callee)][entry] = None
+            elif isinstance(op, SelectOp):
+                for case in op.cases.data.values():
+                    users[_symbol(case)][entry] = None
+    return {kernel: list(entries) for kernel, entries in users.items()}
 
 
 def _backend_label(name: str, version: str | None) -> str:
@@ -379,9 +506,8 @@ def _rule_panel(
         )
         backend += f'<details><summary>Select cases</summary><ul class="sites">{cases}</ul></details>'
     diagrams = "".join(
-        f'<section><h3>{side} pattern</h3><div class="graph-frame" role="region" '
-        f'aria-label="{side} pattern" tabindex="0">{svgs[f"{link}-{side}"]}</div></section>'
-        for side in ("Source", "Target")
+        _circuit(f"{side} pattern", svgs[f"{link}-{side}"], pattern, kernel_links)
+        for side, pattern in (("Source", rule.source), ("Target", rule.target))
     )
     site_rows = []
     for claim in sites:
@@ -402,10 +528,7 @@ def _rule_panel(
   <div class="panel-heading"><h2>{escape(_rule_name(rule))}</h2>{verdict}</div>
   <p class="muted">{escape(rule.kind)} rule · <code>{escape(rule.id)}</code></p>
   {backend}
-  <div class="pattern-view">
-    <div class="patterns">{diagrams}</div>
-    <button type="button" class="expand-patterns" aria-haspopup="dialog">Expand circuits</button>
-  </div>
+  {_circuit_view(diagrams)}
   <h3>Applications</h3>
   {applications}
 </section>"""
@@ -460,9 +583,12 @@ def generate_docket(
         rules = {rule.id: rule for rule in witness.rules}
         rule_links = {rule.id: f"rule-{i}" for i, rule in enumerate(witness.rules)}
         kernel_links = {boundary.name: f"kernel-{i}" for i, boundary in enumerate(witness.kernels)}
+        kernel_links |= {name: f"introduced-{i}" for i, name in enumerate(witness.introduced_kernels)}
         rule_results = {item.rule: item for item in report.rules} if report else {}
         kernel_results = {item.kernel: item for item in report.kernels} if report else {}
-        introduced_kernels = _introduced_kernel_list(witness.introduced_kernels, kernel_results, missing_status)
+        introduced_kernels = _introduced_kernel_list(
+            witness.introduced_kernels, kernel_links, kernel_results, missing_status
+        )
         claims_by_kernel: dict[str, list[Claim]] = defaultdict(list)
         claims_by_rule: dict[str, list[Claim]] = defaultdict(list)
         for claim in witness.claims:
@@ -500,8 +626,17 @@ def generate_docket(
                 rule_statuses=rule_statuses,
             )
         for i, rule in enumerate(witness.rules):
-            graphs[f"rule-{i}-Source"] = _pattern_graph(rule.source)
-            graphs[f"rule-{i}-Target"] = _pattern_graph(rule.target)
+            graphs[f"rule-{i}-Source"] = _pattern_graph(rule.source, kernel_links)
+            graphs[f"rule-{i}-Target"] = _pattern_graph(rule.target, kernel_links)
+        introduced_patterns = {}
+        if snapshots["target"] is not None:
+            bodies = _kernels(snapshots["target"])
+            sources = _callback_sources(snapshots["target"])
+            for name in witness.introduced_kernels:
+                pattern = _kernel_pattern(bodies[name], sources) if name in bodies else None
+                if pattern is not None:
+                    introduced_patterns[name] = pattern
+                    graphs[f"{kernel_links[name]}-graph"] = _pattern_graph(pattern, kernel_links)
         svgs = _render_graphs(dot, graphs)
 
         for i, boundary in enumerate(witness.kernels):
@@ -542,6 +677,19 @@ def generate_docket(
             )
             panels.append(panel)
             obligation_entries.extend(obligations)
+        users = _kernel_users(snapshots["target"], witness.rules, kernel_links, rule_links)
+        for name in witness.introduced_kernels:
+            panels.append(
+                _introduced_kernel_panel(
+                    name,
+                    introduced_patterns.get(name),
+                    svgs.get(f"{kernel_links[name]}-graph"),
+                    kernel_results.get(name),
+                    users.get(name, []),
+                    kernel_links,
+                    missing_status,
+                )
+            )
 
     if not panels:
         panels.append('<p class="panel">This compilation step recorded no rules or kernels.</p>')

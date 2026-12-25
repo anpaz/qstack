@@ -1,3 +1,5 @@
+import re
+import shutil
 from dataclasses import replace
 from itertools import product
 
@@ -11,7 +13,7 @@ from qstack.runtime import CallbackRegistry, Machine
 from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
 from qstack.validation import validate_module
-from qstack.verification import VerificationError, installed_rule_backends
+from qstack.verification import VerificationError, generate_docket, installed_rule_backends
 from qstack.verification.model import CaseTag
 from qstack.verification.verifier import _check_step
 
@@ -69,6 +71,40 @@ def test_steane_witness_records_fixups_and_introduced_kernels(tmp_path) -> None:
     report = _check_step(forged, backends=())
     assert report.status == "REFUTED"
     assert "introduced kernels do not match the target" in report.detail
+
+
+@pytest.mark.skipif(shutil.which("dot") is None, reason="HTML graph export uses Graphviz")
+def test_the_docket_draws_introduced_kernels(tmp_path) -> None:
+    result = lower_steane(inject_syndrome_extraction(lower(parse(_PROGRAM))), CallbackRegistry())
+    output = tmp_path / "docket.html"
+    generate_docket(result, output, witness_only=True)
+    html = output.read_text()
+    names = result.witness.introduced_kernels
+    assert html.count("<svg ") == len(result.witness.kernels) + 2 * len(result.witness.rules) + len(names)
+
+    navigation = html.split("</nav>", 1)[0]
+    links = {name: f"introduced-{i}" for i, name in enumerate(names)}
+    (round_,) = (i for i, rule in enumerate(result.witness.rules) if rule.kind == "fixup")
+    panels = {
+        match[1]: match[0]
+        for match in re.finditer(
+            r'<section class="panel" id="([^"]+)".*?(?=<section class="panel"|</main>)', html, re.DOTALL
+        )
+    }
+    for name, link in links.items():
+        assert f'<a href="#{link}"><span>@{name}</span>' in navigation
+        assert "<svg " in panels[link]
+        # The round's rule calls or selects every kernel it introduces.
+        assert f'<a href="#rule-{round_}">' in panels[link]
+
+    # Calls link to their kernel, and each select lists the kernel of every case.
+    fixup = panels[f"rule-{round_}"]
+    for name, link in links.items():
+        if "_check_" in name:
+            assert f'xlink:href="#{link}"' in fixup
+        else:
+            label = "done" if name.endswith("_identity") else "fixup"
+            assert f'<code>{label}</code> → <a href="#{link}"><code>@{name}</code></a>' in fixup
 
 
 def test_the_steane_decoder_meets_its_premise() -> None:

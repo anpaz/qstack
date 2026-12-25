@@ -19,6 +19,7 @@
     --skip: light-dark(#80510a, #f3c080);
     --qubit: light-dark(#286586, #80c6eb);
     --bit: light-dark(#69529a, #c5afea);
+    --host: light-dark(#9dabb8, #687887);
     font: 15px/1.55 system-ui, sans-serif;
     background: var(--page);
     color: var(--ink);
@@ -63,7 +64,8 @@
   }
   .graph-frame svg { display: block; }
   .graph-frame svg .node > :is(path, polygon, ellipse),
-  .graph-frame svg .node a > :is(path, polygon, ellipse) { fill: var(--surface); stroke: var(--border); }
+  .graph-frame svg .node a > :is(path, polygon, ellipse) { fill: var(--surface); stroke: var(--muted); }
+  .graph-frame svg .node.host > :is(path, polygon) { stroke: var(--host); }
   .graph-frame svg .node a { cursor: pointer; }
   .graph-frame svg .node a:is(:hover, :focus) > :is(path, polygon, ellipse) {
     fill: var(--selected); stroke: var(--accent);
@@ -75,9 +77,12 @@
   .graph-frame svg .edge { color: var(--muted); }
   .graph-frame svg .edge.qubit { color: var(--qubit); }
   .graph-frame svg .edge.bit { color: var(--bit); }
+  .graph-frame svg .edge a { color: inherit; }
+  .graph-frame svg .edge.host { color: var(--host); }
   .graph-frame svg .edge.host path { stroke-dasharray: 5 4; }
-  .graph-frame svg .edge path, .graph-frame svg .edge polygon { stroke: currentColor; }
+  .graph-frame svg .edge path:not([stroke="none"]), .graph-frame svg .edge polygon { stroke: currentColor; }
   .graph-frame svg .edge polygon, .graph-frame svg .edge text { fill: currentColor; }
+  .graph-frame svg .edge.host text { fill: var(--muted); }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 0.8rem; color: var(--muted); }
   .rule-legend { margin: 0 0 8px; }
   .pattern-view { margin: 18px 0 24px; }
@@ -120,7 +125,7 @@
 </div>
 <dialog class="pattern-dialog" aria-labelledby="pattern-dialog-title">
   <div class="pattern-toolbar">
-    <h2 id="pattern-dialog-title">Rule circuits</h2>
+    <h2 id="pattern-dialog-title">Circuits</h2>
     <div class="zoom-controls" role="group" aria-label="Circuit zoom">
       <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
       <output id="zoom-level">100%</output>
@@ -133,7 +138,7 @@
   <div class="pattern-dialog-body"></div>
 </dialog>
 <template id="wire-legend">
-  <p class="legend"><span>q · Qubit</span><span>bit · Classical bit</span><span>Dashed · Host dependency</span></p>
+  <p class="legend"><span>q · Qubit</span><span>Double line · Classical bit</span><span>Dashed · Host</span></p>
 </template>
 <script>
   const panels = Array.from(document.querySelectorAll("[data-panel]"));
@@ -149,7 +154,10 @@
     const obligation = target?.matches(".classical-obligation") ? target : null;
     for (const panel of panels) panel.hidden = panel !== active;
     for (const link of navigation) {
-      if (link.hash === "#" + (obligation || active).id) link.setAttribute("aria-current", "location");
+      if (link.hash === "#" + (obligation || active).id) {
+        link.setAttribute("aria-current", "location");
+        link.closest("details").open = true;
+      }
       else link.removeAttribute("aria-current");
     }
     if (obligation) {
@@ -206,6 +214,11 @@
       setZoom(1);
     });
   }
+  // Edges also sit in links, which carry only a tooltip.
+  dialogBody.addEventListener("click", (event) => {
+    const link = event.target.closest("a");
+    if (link?.hasAttribute("href") || link?.hasAttribute("xlink:href")) patternDialog.close();
+  });
   patternDialog.addEventListener("close", () => {
     for (const svg of dialogBody.querySelectorAll(".graph-frame svg")) svg.style.removeProperty("width");
     patternView.prepend(dialogBody.firstElementChild);

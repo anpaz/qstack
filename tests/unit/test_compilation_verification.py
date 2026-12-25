@@ -710,6 +710,19 @@ def test_the_docket_overlays_the_report_of_a_checked_step(tmp_path, monkeypatch)
 
 
 @pytest.mark.skipif(shutil.which("dot") is None, reason="HTML graph export uses Graphviz")
+def test_docket_reports_an_introduced_kernel_it_cannot_draw(tmp_path):
+    source, old = _program([HOp, HOp])
+    target, new = _program([])
+    witness = replace(_witness(source, target, old, new), introduced_kernels=("missing",))
+    result = _result(source, target, witness, tmp_path)
+    output = tmp_path / "docket.html"
+    generate_docket(result, output, witness_only=True)
+    html = output.read_text()
+    assert '<a href="#introduced-0"><span>@missing</span>' in html
+    assert "The circuit of this kernel is not available." in html
+
+
+@pytest.mark.skipif(shutil.which("dot") is None, reason="HTML graph export uses Graphviz")
 def test_docket_indexes_classical_obligations(tmp_path):
     source, old = _program([HOp, HOp])
     target, new = _program([])
