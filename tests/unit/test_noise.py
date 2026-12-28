@@ -8,7 +8,7 @@ from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
 
 BELL_PROGRAM = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 qubit[2] q;

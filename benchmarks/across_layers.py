@@ -45,15 +45,15 @@ from qstack.passes import (
 from qstack.passes.rep3_bit import lower_rep3_bit
 from qstack.passes.rep3_phase import lower_rep3_phase
 from qstack.runtime import CallbackRegistry, Machine
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 
-HSSH = """QSTACKQASM 0.1;
+HSSH = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c;
 h q[0]; s q[0]; s q[0]; h q[0]; measure q[0] -> c[0];"""
 """S S is Z and H Z H is X, so the program measures 1."""
 
-ONE = """QSTACKQASM 0.1;
+ONE = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c;
 x q[0]; measure q[0] -> c[0];"""
@@ -61,7 +61,7 @@ x q[0]; measure q[0] -> c[0];"""
 
 def to_clifford_t(registry):
     """``prepare_one`` lowered to Clifford+T, inlined, optimized, T-injected and scheduled."""
-    step = lower_toy_to_clifford_t(compile_qasm(PREPARE_ONE))
+    step = lower_toy_to_clifford_t(compile_syrup(PREPARE_ONE))
     inlined = InlineCalls({"rotate"}).run(step)
     optimized = optimize_cliffords(inlined)
     injected = lower_t_injection(optimized, registry)
@@ -150,7 +150,7 @@ def stack(shots):
     registry = CallbackRegistry()
 
     def compile_steps():
-        scheduled = inject_syndrome_extraction(compile_qasm(HSSH))
+        scheduled = inject_syndrome_extraction(compile_syrup(HSSH))
         outer = lower_steane(scheduled, registry)
         return [scheduled, outer, lower_steane(outer, registry)]
 
@@ -165,7 +165,7 @@ def repetition(shots):
     registry = CallbackRegistry()
 
     def compile_steps():
-        bit = lower_rep3_bit(compile_qasm(ONE), registry)
+        bit = lower_rep3_bit(compile_syrup(ONE), registry)
         return [bit, lower_rep3_phase(bit, registry)]
 
     steps, rows = measure(compile_steps)

@@ -10,7 +10,7 @@ from qstack.surface.parser import parse
 from qstack.validation import validate_module
 
 _PROGRAM = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/toy.inc";
 
 qubit[2] q;

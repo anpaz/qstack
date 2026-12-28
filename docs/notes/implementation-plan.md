@@ -170,14 +170,14 @@ per-dialect extensibility described in `DESIGN.md`.
 
 ## 4. Surface-language work
 
-The current parser intentionally implements `QSTACKQASM 0.1`, a small
+The current parser intentionally implements `Syrup 0.1`, a small
 qstack-owned language sufficient for the ported notebooks. It is **not** the
 strict OpenQASM 3.0 subset described in
 `docs/superpowers/specs/2026-05-22-openqasm-surface-design.md`.
 
 Before expanding the frontend, choose and document one position:
 
-- [ ] Keep `QSTACKQASM` as a qstack-owned OpenQASM-like surface language and
+- [ ] Keep `Syrup` as a qstack-owned OpenQASM-like surface language and
       revise the surface spec accordingly; or
 - [ ] Restore the OpenQASM 3.0-subset goal and define exactly which syntax
       extensions are accepted beyond stock OpenQASM.
@@ -201,7 +201,7 @@ After that decision, implement the chosen v1 surface contract:
 ## 5. Documentation and cleanup
 
 - [ ] Update `implementation-notes.md`: dependency pinning is complete in
-      `pyproject.toml`; record the implemented `QSTACKQASM` decision.
+      `pyproject.toml`; record the implemented `Syrup` decision.
 - [ ] Update `DESIGN.md` examples to spell `qstack.invoke`, or explicitly keep
       `func.call_indirect` as substrate-neutral pseudocode.
 - [ ] Remove stale phase comments from files whose later phases have landed.

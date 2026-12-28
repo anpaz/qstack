@@ -129,7 +129,7 @@ _(None open.)_
 
 20. **Expanding ISA lowering uses an in-place recursive rewrite with explicit SSA threading.** This matches the existing Toy-to-Cliffords API while allowing one source operation to become an ordered H2 sequence. QEC transformations continue to use destination-building module-to-module rewrites because they widen function and kernel boundaries.
 
-21. **The QSTACKQASM frontend recognizes direct H2 operations.** `qstack/h2.inc` declares the H2 gate set, and lowering handles parameterized one- and two-qubit gates. This is an interim built-in dispatch mechanism; dialect-driven include resolution remains future extensibility work.
+21. **The Syrup frontend recognizes direct H2 operations.** `qstack/h2.inc` declares the H2 gate set, and lowering handles parameterized one- and two-qubit gates. This is an interim built-in dispatch mechanism; dialect-driven include resolution remains future extensibility work.
 
 22. **H2 pipeline parity is executable.** Tests cover direct H2 surface lowering, Toy-to-Cliffords-to-H2 Bell execution, repetition-3 followed by H2 execution, and repetition-3 applied twice followed by H2 execution. The complete MLIR suite passes 107 tests. The existing IPython temporary-directory warning and Q# telemetry network failure remain harmless sandbox/environment messages.
 
@@ -189,7 +189,7 @@ _(None open.)_
 
 ## 2026-06-21 — Phase E ISA decoupling and atoms
 
-45. **Surface gate names now live only in include files.** The `.inc` files declare public QSTACKQASM gate names, parameter names, and qubit arity. Dialect files no longer need duplicate surface-name metadata.
+45. **Surface gate names now live only in include files.** The `.inc` files declare public Syrup gate names, parameter names, and qubit arity. Dialect files no longer need duplicate surface-name metadata.
 
 46. **The include-to-IR convention is `<isa>.<gate>`.** An include with `#pragma qstack.isa atoms; gate rz(theta) q;` resolves the surface call `rz(...)` to the IR op `atoms.rz`. The same surface spelling under `h2.inc` resolves to `h2.rz`.
 
@@ -197,7 +197,7 @@ _(None open.)_
 
 48. **Compute semantics live on op classes via `unitary()`.** `ModuleEvaluator` handles qstack core/control-flow ops directly, but executable compute gates are dispatched structurally through their dialect op's `unitary()` method. Parameterized ops read their own IRDL properties when building runtime matrices.
 
-49. **QSTACKQASM v1 supports multiple ISA includes with disjoint gate names.** Includes are merged into one surface gate table so programs can combine a base ISA with extension dialects. If two includes declare the same surface gate name, lowering rejects the program until a qualified-call syntax exists.
+49. **Syrup v1 supports multiple ISA includes with disjoint gate names.** Includes are merged into one surface gate table so programs can combine a base ISA with extension dialects. If two includes declare the same surface gate name, lowering rejects the program until a qualified-call syntax exists.
 
 50. **Atoms v1 is gate-level only.** The neutral-atom ISA exposes `atoms.rz`, `atoms.sx`, and `atoms.cz`, with `cliffords2atoms` lowering verified by matrix tests. Geometry, movement, blockade constraints, loss/leakage, scheduling, and other hardware-rich atom concerns are intentionally deferred.
 

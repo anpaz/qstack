@@ -18,7 +18,7 @@ from qstack.verification import generate_docket
 from qstack.verification.verifier import _check_step
 
 PREPARE_ONE = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 extern repeat_until_one(bit) -> int;

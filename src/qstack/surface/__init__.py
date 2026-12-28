@@ -1,4 +1,4 @@
-"""QSTACKQASM frontend entry point."""
+"""Syrup frontend entry point."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ from qstack.surface.parser import parse
 from qstack.validation import validate_module
 
 
-def compile_qasm(source: str) -> ModuleOp:
-    """Parse and lower QSTACKQASM into a structurally verified IR module."""
+def compile_syrup(source: str) -> ModuleOp:
+    """Parse and lower Syrup into a structurally verified IR module."""
     module = lower(parse(source))
     validate_module(module)
     return module
 
 
-__all__ = ["compile_qasm", "lower", "parse"]
+__all__ = ["compile_syrup", "lower", "parse"]

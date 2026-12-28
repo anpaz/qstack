@@ -1,4 +1,4 @@
-// qstack cliffords ISA declarations for the QSTACKQASM surface parser.
+// qstack cliffords ISA declarations for the Syrup surface parser.
 #pragma qstack.isa cliffords;
 gate h q;
 gate x q;

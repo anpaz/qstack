@@ -6,7 +6,7 @@ quantum error correction. It also emits a *witness* that identifies which
 rewrite rule it applied at each site. An independent verifier checks those
 claims against the IR before and after the pass.
 
-Programs can be written in QSTACKQASM, a subset of OpenQASM 3, or built directly
+Programs can be written in Syrup, a subset of OpenQASM 3, or built directly
 in qstack’s linear IR using [xDSL](https://github.com/xdslproject/xdsl). In
 hybrid programs, the IR records which measurement bits go to a classical
 callback and which quantum kernels it can select. The callback implementation
@@ -45,10 +45,10 @@ X gate into the H2 hardware gate set.
 ```python
 from qstack.passes import lower_cliffords_to_h2
 from qstack.runtime import Machine
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 
-source = compile_qasm("""
-QSTACKQASM 0.1;
+source = compile_syrup("""
+syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q;
 bit[1] c;
@@ -123,7 +123,7 @@ a saved step and renders it; `--witness-only` skips the check.
 - Follow one program through Clifford, H2, and Steane lowerings, see the verifier refuse a wrong repetition-code step, and build Shor’s code from two repetition codes. [Compilation notebook](examples/5.compile.ipynb)
 - Verify an encoding and inspect its decoder obligations. [Repetition-code notebook](examples/rep3_demo.ipynb)
 - Encode a Bell pair in an unrotated surface code, prepared by measuring its X checks, and execute its Atom IR. [Surface-code notebook](examples/8.surface-code.ipynb)
-- Explore the language, IR, and verification model. [QSTACKQASM](docs/QSTACKQASM-design.md) · [IR design](docs/DESIGN.md) · [Pass verification](docs/verification-design.md)
+- Explore the language, IR, and verification model. [Syrup](docs/Syrup-design.md) · [IR design](docs/DESIGN.md) · [Pass verification](docs/verification-design.md)
 
 ## Development
 

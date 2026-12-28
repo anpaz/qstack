@@ -20,7 +20,7 @@ from qstack.passes import base
 from qstack.passes.rep3_bit import Rep3BitLowering
 from qstack.passes.rep3_phase import Rep3PhaseLowering
 from qstack.runtime import CallbackRegistry, Machine
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import VerificationError, installed_rule_backends
 from qstack.verification.verifier import _check_step
 from tests.support import FOUR_T, require_backends, steane_step, verdict_of
@@ -102,7 +102,7 @@ def test_each_magic_state_is_prepared_unencoded_then_encoded_by_one_kernel():
 def test_the_atoms_lowering_builds_an_unencoded_magic_state():
     _require_quivalence()
     registry = CallbackRegistry()
-    step = lower_cliffords_to_atoms(lower_t_injection(compile_qasm(FOUR_T), registry))
+    step = lower_cliffords_to_atoms(lower_t_injection(compile_syrup(FOUR_T), registry))
     assert _check_step(step).status == "VERIFIED"
     (rule,) = (rule for rule in step.witness.rules if rule.kind == "preparation")
     assert [op.name for op in rule.target.operations] == ["qstack.alloc", "atoms.sx", "atoms.rz"]
@@ -112,7 +112,7 @@ def test_the_atoms_lowering_builds_an_unencoded_magic_state():
 def test_the_h2_lowering_builds_an_unencoded_magic_state():
     _require_quivalence()
     registry = CallbackRegistry()
-    step = lower_cliffords_to_h2(lower_t_injection(compile_qasm(FOUR_T), registry))
+    step = lower_cliffords_to_h2(lower_t_injection(compile_syrup(FOUR_T), registry))
     assert _check_step(step).status == "VERIFIED"
     (rule,) = (rule for rule in step.witness.rules if rule.kind == "preparation")
     assert [op.name for op in rule.target.operations] == ["qstack.alloc", "h2.u1"]

@@ -8,10 +8,10 @@ from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
 from qstack.validation import validate_module
 
-_PROGRAM = '''QSTACKQASM 0.1;
+_PROGRAM = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c; x q[0]; measure q[0] -> c[0];
-'''
+"""
 
 
 def test_rep3_decodes_inside_named_main_kernel() -> None:
@@ -26,9 +26,7 @@ def test_rep3_decodes_inside_named_main_kernel() -> None:
 
 def test_repeated_rep3_uses_fresh_callback_sources() -> None:
     registry = CallbackRegistry()
-    output = lower_rep3_bit(
-        lower_rep3_bit(lower(parse(_PROGRAM)), registry), registry
-    )
+    output = lower_rep3_bit(lower_rep3_bit(lower(parse(_PROGRAM)), registry), registry)
     decoders = [op for op in output.body.ops if isinstance(op, DecoderOp)]
     assert [op.sym_name.data for op in decoders] == [
         "rep3_bit.1:decode",
@@ -52,12 +50,8 @@ def test_rep3_does_not_reuse_a_compatible_input_decoder() -> None:
 
 def test_rep3_uses_the_next_global_pass_index() -> None:
     source = lower(parse(_PROGRAM))
-    source.attributes[PASS_HISTORY_ATTR] = ArrayAttr(
-        [StringAttr("qstack.previous-pass")]
-    )
-    source.body.block.add_op(
-        DecoderOp("rep3_bit.1:existing", 1)
-    )
+    source.attributes[PASS_HISTORY_ATTR] = ArrayAttr([StringAttr("qstack.previous-pass")])
+    source.body.block.add_op(DecoderOp("rep3_bit.1:existing", 1))
     output = lower_rep3_bit(source, CallbackRegistry())
     assert [op.sym_name.data for op in output.body.ops if isinstance(op, DecoderOp)] == [
         "rep3_bit.1:existing",

@@ -9,10 +9,10 @@ the rule for ``x`` as refuted by Pauliverse and every other rule as verified.
 
 from qstack.dialect.atoms import SxOp
 from qstack.passes.cliffords2atoms import CliffordsToAtomsLowering
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import VerificationError
 
-PROGRAM = """QSTACKQASM 0.1;
+PROGRAM = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c;
 x q[0]; measure q[0] -> c[0];"""
@@ -28,7 +28,7 @@ class OneSxForX(CliffordsToAtomsLowering):
 
 def main():
     try:
-        OneSxForX().run(compile_qasm(PROGRAM))
+        OneSxForX().run(compile_syrup(PROGRAM))
     except VerificationError as error:
         print(error)
         kinds = {rule.id: rule.kind for rule in error.result.witness.rules}

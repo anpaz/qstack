@@ -4,8 +4,8 @@ Usage in a notebook::
 
     %load_ext qstack.jupyter
 
-    %%qasm
-    QSTACKQASM 0.1;
+    %%syrup
+    syrup 0.1;
     include "qstack/cliffords.inc";
     ...
 
@@ -21,16 +21,16 @@ from __future__ import annotations
 from IPython.core.magic import Magics, cell_magic, magics_class
 from xdsl.dialects.builtin import ModuleOp
 
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.visualize import dataflow
 
 
 @magics_class
 class QStackMagics(Magics):
     @cell_magic
-    def qasm(self, line: str, cell: str):
+    def syrup(self, line: str, cell: str):
         var_name = line.strip() or "module"
-        module = compile_qasm(cell)
+        module = compile_syrup(cell)
         self.shell.user_ns[var_name] = module
         return module
 

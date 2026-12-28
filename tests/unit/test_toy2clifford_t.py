@@ -10,7 +10,7 @@ from qstack.verification import verify
 from tests.support import UnitaryBackend
 
 _TOY_BELL = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/toy.inc";
 
 qubit[2] q;
@@ -22,7 +22,7 @@ measure q[1] -> c[1];
 """
 
 _TOY_SKEW = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/toy.inc";
 
 qubit[1] q;

@@ -1,13 +1,13 @@
-// QSTACKQASM 0.1 — qstack surface language (lark grammar).
+// Syrup 0.1 — qstack surface language (lark grammar).
 //
-// QSTACKQASM borrows OpenQASM 3's syntax and shares its file extension
+// Syrup borrows OpenQASM 3's syntax and shares its file extension
 // (.qasm) so editor highlighting carries over, but it is not a subset of
 // OpenQASM 3 and is not compatible with OpenQASM 3 toolchains. Beyond its own
 // header, it adds no syntax. It lifts one OpenQASM scope rule: qubits can be
 // declared inside a `def` and in any block.
 //
 // Covers:
-//   - QSTACKQASM header, include
+//   - Syrup header, include
 //   - extern declarations: `-> bit` is a decoder, `-> int` a selector
 //   - def with qubit / bit declarations, gate application, def call,
 //     measure, decoder call, switch, for
@@ -15,7 +15,7 @@
 
 start: header include* decl* stmt*
 
-header: "QSTACKQASM" NUMBER ";"
+header: "syrup" NUMBER ";"
 include: "include" STRING ";"
 
 ?decl: extern_decl

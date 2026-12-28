@@ -1,4 +1,4 @@
-"""Lower QSTACKQASM 0.1 directly to the kernel-only qstack IR.
+"""Lower Syrup 0.1 directly to the kernel-only qstack IR.
 
 Definitions, generated switch-case kernels, and the synthesized program
 entry are all named ``qstack.kernel`` symbols.

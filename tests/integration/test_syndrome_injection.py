@@ -14,7 +14,7 @@ from qstack.passes import (
     lower_rep3_phase,
 )
 from qstack.runtime import CallbackRegistry, Machine
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import VerificationError, installed_rule_backends
 from qstack.verification.model import CaseTag
 from qstack.verification.verifier import _check_step
@@ -22,7 +22,7 @@ from tests.support import ONE, lower_rounds, require_backends, round_verdicts, t
 
 
 def test_mixed_qec_and_clifford_gates_parse_and_execute():
-    program = compile_qasm("""QSTACKQASM 0.1;
+    program = compile_syrup("""syrup 0.1;
 include "qstack/cliffords.inc";
 include "qstack/qec.inc";
 qubit[1] q; bit[1] c;
@@ -34,7 +34,7 @@ x q[0]; syndrome_extraction q[0]; measure q[0] -> c[0];""")
 
 
 def test_injects_on_both_outputs_of_cx_and_preserves_their_order():
-    source = compile_qasm("""QSTACKQASM 0.1;
+    source = compile_syrup("""syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[2] q; bit[2] c;
 h q[0]; cx q[0], q[1]; measure q[0] -> c[0]; measure q[1] -> c[1];""")
@@ -88,7 +88,7 @@ def test_insertion_is_verified_by_its_matrix_and_not_its_placement(tmp_path):
                 value_map.update(replacement.outputs)
             return replacements
 
-    source = compile_qasm(ONE)
+    source = compile_syrup(ONE)
     good = inject_syndrome_extraction(source).save(tmp_path / "injection.json")
     assert _check_step(CompilationResult.load(good.artifact_path)).status == "VERIFIED"
     with pytest.raises(VerificationError) as refused:
@@ -104,7 +104,7 @@ def test_rep3_lowers_explicit_syndrome_operations(lowering):
     if not any(backend.name == "pauliverse" for backend in installed_rule_backends()):
         pytest.skip("install ./verifiers/pauliverse")
     registry = CallbackRegistry()
-    step = lowering(inject_syndrome_extraction(compile_qasm(ONE)), registry)
+    step = lowering(inject_syndrome_extraction(compile_syrup(ONE)), registry)
     assert Machine(num_qubits=4, registry=registry).single_shot(step) == [1]
     assert not any(isinstance(op, SyndromeExtractionOp) for op in step.module.walk())
     text = module_text(step.module)

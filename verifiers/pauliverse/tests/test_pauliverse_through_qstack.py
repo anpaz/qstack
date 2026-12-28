@@ -15,7 +15,7 @@ from qstack.passes import (
     lower_surface_code,
 )
 from qstack.runtime import CallbackRegistry
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
 from qstack.verification import VerificationError, VerificationReport, installed_rule_backends
@@ -85,7 +85,7 @@ def test_pauliverse_checks_the_emitted_gate_site(tmp_path, lowering, expected):
     ],
 )
 def test_rep3_classifies_existing_gate_rewrites(lowering, gates, expected):
-    source = compile_qasm(f"""QSTACKQASM 0.1;
+    source = compile_syrup(f"""syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[2] q; bit[2] c;
 {gates} measure q[0] -> c[0]; measure q[1] -> c[1];""")
@@ -102,7 +102,7 @@ qubit[2] q; bit[2] c;
 
 @pytest.mark.parametrize("gate", ["x q[0];", "h q[0];", "z q[0];", "s q[0];", "cx q[0],q[1];"])
 def test_steane_verifies_every_check_round(tmp_path, gate):
-    source = lower(parse(f"""QSTACKQASM 0.1;
+    source = lower(parse(f"""syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[2] q; bit[2] c;
 {gate} measure q[0] -> c[0]; measure q[1] -> c[1];"""))
@@ -139,7 +139,7 @@ qubit[2] q; bit[2] c;
 
 @pytest.mark.parametrize("distance", [3, 5, 7])
 def test_projected_preparation_verifies_at_every_distance(distance):
-    program = compile_qasm("""QSTACKQASM 0.1; include "qstack/cliffords.inc";
+    program = compile_syrup("""syrup 0.1; include "qstack/cliffords.inc";
         qubit[1] q; bit[1] c; measure q[0] -> c[0];""")
     step = lower_surface_code(program, CallbackRegistry(), distance=distance)
     report = _check_step(step, cache=False)
@@ -169,7 +169,7 @@ def test_a_wrong_destabilizer_is_refuted_in_preparation(mistake, monkeypatch):
         product_ = stim.PauliString(fixes[first]) * stim.PauliString(code.encoding.logical_x)
         fixes[first] = str(product_).replace("_", "I")
     code.__dict__["checks"] = replace(code.checks, destabilizers=tuple(fixes))
-    program = compile_qasm("""QSTACKQASM 0.1; include "qstack/cliffords.inc";
+    program = compile_syrup("""syrup 0.1; include "qstack/cliffords.inc";
         qubit[1] q; bit[1] c; measure q[0] -> c[0];""")
     with pytest.raises(VerificationError) as refused:
         code.run(program)

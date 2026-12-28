@@ -18,10 +18,10 @@ import qstack.passes.stabilizer_code as stabilizer_code
 from qstack.passes import inject_syndrome_extraction, lower_steane
 from qstack.passes.steane import SteaneLowering
 from qstack.runtime import CallbackRegistry
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import VerificationError
 
-PROGRAM = """QSTACKQASM 0.1;
+PROGRAM = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c;
 h q[0]; s q[0]; measure q[0] -> c[0];"""
@@ -51,7 +51,7 @@ def main():
     for mode in ("drop", "logical", "basis"):
         with mock.patch.object(stabilizer_code, "_syndrome_kernel", broken_kernel(mode)):
             try:
-                step = lower_steane(inject_syndrome_extraction(compile_qasm(PROGRAM)), CallbackRegistry())
+                step = lower_steane(inject_syndrome_extraction(compile_syrup(PROGRAM)), CallbackRegistry())
             except VerificationError as error:
                 refuted = [rule for rule in error.report.rules if rule.status == "REFUTED"]
                 print(f"{mode:8} REFUTED: " + "; ".join(f"{rule.backend}: {rule.detail}" for rule in refuted))

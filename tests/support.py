@@ -28,20 +28,20 @@ from qstack.passes import (
 )
 from qstack.passes import stabilizer_code
 from qstack.runtime import CallbackRegistry
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import installed_rule_backends
 from qstack.verification.model import CircuitRule, DecoderPremise
 from qstack.verification.plugins import RuleResult
 from qstack.verification.verifier import _check_step
 
 # H T^4 H = H Z H = X, so the program always measures 1.
-FOUR_T = """QSTACKQASM 0.1;
+FOUR_T = """syrup 0.1;
 include "qstack/cliffords.inc";
 include "qstack/magic.inc";
 qubit[1] q; bit[1] c;
 h q[0]; t q[0]; t q[0]; t q[0]; t q[0]; h q[0]; measure q[0] -> c[0];"""
 
-ONE = """QSTACKQASM 0.1;
+ONE = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c; x q[0]; measure q[0] -> c[0];"""
 
@@ -101,7 +101,7 @@ def verdict_of(report, result, kind):
 
 
 def logical_one():
-    return compile_qasm("""QSTACKQASM 0.1;
+    return compile_syrup("""syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c;
 x q[0]; measure q[0] -> c[0];""")
@@ -131,7 +131,7 @@ class XUnderHadamardBasis(Rep3BitLowering):
 
 def steane_step(registry):
     """Four T gates, injected and then encoded in the Steane code."""
-    return lower_steane(lower_t_injection(compile_qasm(FOUR_T), registry), registry)
+    return lower_steane(lower_t_injection(compile_syrup(FOUR_T), registry), registry)
 
 
 def tag_rounds_with(monkeypatch, tags):
@@ -145,7 +145,7 @@ def tag_rounds_with(monkeypatch, tags):
 
 
 def lower_rounds():
-    return lower_rep3_bit(inject_syndrome_extraction(compile_qasm(ONE)), CallbackRegistry())
+    return lower_rep3_bit(inject_syndrome_extraction(compile_syrup(ONE)), CallbackRegistry())
 
 
 def round_verdicts(step):
@@ -158,8 +158,8 @@ def prepare_one_example():
     """The prepare_one example notebook's program, with its rotation inlined and optimized."""
     notebook = Path(__file__).parents[1] / "examples/prepare_one.ipynb"
     cells = ("".join(cell["source"]) for cell in json.loads(notebook.read_text())["cells"])
-    source = next(cell.split("\n", 1)[1] for cell in cells if cell.startswith("%%qasm prep_one"))
-    step = lower_toy_to_clifford_t(compile_qasm(source))
+    source = next(cell.split("\n", 1)[1] for cell in cells if cell.startswith("%%syrup prep_one"))
+    step = lower_toy_to_clifford_t(compile_syrup(source))
     return optimize_cliffords(InlineCalls({"rotate"}).run(step))
 
 

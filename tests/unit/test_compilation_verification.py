@@ -21,7 +21,7 @@ from qstack.passes.contracts import Replacement
 from qstack.passes.clifford_peephole import CliffordPeepholeOptimization
 from qstack.passes.cliffords2atoms import CliffordsToAtomsLowering
 from qstack.passes.cliffords2h2 import CliffordsToH2Lowering
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import (
     Circuit,
     CircuitRule,
@@ -145,9 +145,7 @@ def test_rule_backend_discovery_allows_no_external_install(monkeypatch):
 
 def test_compilation_result_has_only_latest_step(tmp_path):
     source = CompilationResult.from_module(
-        compile_qasm(
-            'QSTACKQASM 0.1; include "qstack/cliffords.inc"; qubit[1] q; bit[1] c; h q[0]; measure q[0] -> c[0];'
-        )
+        compile_syrup('syrup 0.1; include "qstack/cliffords.inc"; qubit[1] q; bit[1] c; h q[0]; measure q[0] -> c[0];')
     )
     assert source.witness is None
     target, _ = _program([])
@@ -177,8 +175,8 @@ def test_a_backend_verifies_cancellation_and_saved_artifact(tmp_path):
 
 
 def test_thesis_example_has_four_rules_and_seven_claims():
-    source = compile_qasm(
-        'QSTACKQASM 0.1; include "qstack/cliffords.inc"; qubit[2] q; bit[2] c; x q[0]; x q[1]; measure q[0] -> c[0]; measure q[1] -> c[1];'
+    source = compile_syrup(
+        'syrup 0.1; include "qstack/cliffords.inc"; qubit[2] q; bit[2] c; x q[0]; x q[1]; measure q[0] -> c[0]; measure q[1] -> c[1];'
     )
     result = CliffordsToAtomsLowering().run(source)
     witness = result.witness
@@ -281,8 +279,8 @@ def test_report_distinguishes_available_backends_from_invocations(tmp_path, monk
 
 
 def test_frontend_peephole_witness_round_trips_and_verifies(tmp_path):
-    source = compile_qasm(
-        'QSTACKQASM 0.1; include "qstack/cliffords.inc"; qubit[1] q; bit[1] c; h q[0]; h q[0]; s q[0]; s q[0]; measure q[0] -> c[0];'
+    source = compile_syrup(
+        'syrup 0.1; include "qstack/cliffords.inc"; qubit[1] q; bit[1] c; h q[0]; h q[0]; s q[0]; s q[0]; measure q[0] -> c[0];'
     )
     result = CliffordPeepholeOptimization().run(source).save(tmp_path / "peephole.json")
     assert len(result.witness.rules) == 5

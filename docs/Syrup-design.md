@@ -1,4 +1,4 @@
-# QSTACKQASM — Design Specification
+# Syrup — Design Specification
 
 **Status:** Describes the implemented frontend (`src/qstack/surface/`)
 **Date:** 2026-11-23
@@ -8,21 +8,21 @@
 
 ## 1. What this document is
 
-QSTACKQASM is qstack's surface language. It borrows OpenQASM 3's syntax, removes its classical computation, and lowers to the IR described in [DESIGN.md](DESIGN.md).
+Syrup is qstack's surface language. It borrows OpenQASM 3's syntax, removes its classical computation, and lowers to the IR described in [DESIGN.md](DESIGN.md).
 
-The IR was designed first, and QSTACKQASM keeps the part of OpenQASM 3 that fits it. It is not a subset of OpenQASM 3, and its programs are not meant for OpenQASM 3 toolchains. Apart from its header it adds no syntax: a host-language callback that chooses what runs next, a selector, is an OpenQASM `extern` that returns `int` (§3.3). It differs from OpenQASM 3 in two ways:
+The IR was designed first, and Syrup keeps the part of OpenQASM 3 that fits it. It is not a subset of OpenQASM 3, and its programs are not meant for OpenQASM 3 toolchains. Apart from its header it adds no syntax: a host-language callback that chooses what runs next, a selector, is an OpenQASM `extern` that returns `int` (§3.3). It differs from OpenQASM 3 in two ways:
 
-- **One lifted restriction.** OpenQASM 3 declares all qubits globally. QSTACKQASM allows qubit declarations in any block, because a qstack kernel allocates its own qubits.
+- **One lifted restriction.** OpenQASM 3 declares all qubits globally. Syrup allows qubit declarations in any block, because a qstack kernel allocates its own qubits.
 - **Some different meanings.** A measured qubit is reset rather than left in its measured state (§4.3), and a bit is read once (§4.2).
 
-§6 lists the OpenQASM 3 features QSTACKQASM leaves out.
+§6 lists the OpenQASM 3 features Syrup leaves out.
 
 ---
 
 ## 2. An example
 
 ```qasm
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 // Host-language selector: 1 to retry, 0 when done.
@@ -125,7 +125,7 @@ In OpenQASM 3 the qubit instead keeps its measured state, so a program that meas
 
 ## 5. Lowering
 
-| QSTACKQASM | IR |
+| Syrup | IR |
 | --- | --- |
 | `def` | A kernel that borrows its qubit parameters and returns them |
 | Top level | `@main`, which returns the unread bits |

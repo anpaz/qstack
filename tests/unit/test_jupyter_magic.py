@@ -1,4 +1,4 @@
-"""Tests for the IPython ``%%qasm`` cell magic."""
+"""Tests for the IPython ``%%syrup`` cell magic."""
 
 import pytest
 
@@ -12,7 +12,7 @@ from qstack.jupyter import load_ipython_extension  # noqa: E402
 from qstack.visualize import dataflow  # noqa: E402
 
 PREPARE_ONE = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 extern repeat_until_one(bit) -> int;
@@ -47,26 +47,26 @@ def ip():
     return shell
 
 
-def test_qasm_magic_binds_module_in_user_namespace(ip) -> None:
-    ip.run_cell_magic("qasm", "", PREPARE_ONE)
+def test_syrup_magic_binds_module_in_user_namespace(ip) -> None:
+    ip.run_cell_magic("syrup", "", PREPARE_ONE)
     assert "module" in ip.user_ns
     assert isinstance(ip.user_ns["module"], ModuleOp)
 
 
-def test_qasm_magic_binds_under_custom_name(ip) -> None:
-    ip.run_cell_magic("qasm", "mymod", PREPARE_ONE)
+def test_syrup_magic_binds_under_custom_name(ip) -> None:
+    ip.run_cell_magic("syrup", "mymod", PREPARE_ONE)
     assert isinstance(ip.user_ns["mymod"], ModuleOp)
     assert "module" not in ip.user_ns
 
 
-def test_qasm_magic_returns_module(ip) -> None:
-    result = ip.run_cell_magic("qasm", "", PREPARE_ONE)
+def test_syrup_magic_returns_module(ip) -> None:
+    result = ip.run_cell_magic("syrup", "", PREPARE_ONE)
     assert isinstance(result, ModuleOp)
     assert result is ip.user_ns["module"]
 
 
 def test_a_module_displays_as_its_ir(ip) -> None:
-    module = ip.run_cell_magic("qasm", "", PREPARE_ONE)
+    module = ip.run_cell_magic("syrup", "", PREPARE_ONE)
     shown, _ = ip.display_formatter.format(module)
     assert shown["text/plain"] == str(module)
     assert shown["text/plain"].startswith("builtin.module {")

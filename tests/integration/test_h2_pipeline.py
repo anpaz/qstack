@@ -18,7 +18,7 @@ from qstack.validation import validate_module
 from tests.support import prepare_one_example, require_backends
 
 _TOY_BELL = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/toy.inc";
 
 qubit[2] q;
@@ -30,7 +30,7 @@ measure q[1] -> c[1];
 """
 
 _FLIP = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 qubit[1] q;

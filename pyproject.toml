@@ -45,7 +45,7 @@ where = ["src"]
 include = ["qstack*"]
 
 [tool.setuptools.package-data]
-"qstack.surface" = ["qasm.lark", "includes/*.inc"]
+"qstack.surface" = ["syrup.lark", "includes/*.inc"]
 "qstack.verification" = ["viewer.html"]
 
 [tool.pytest.ini_options]

@@ -12,7 +12,7 @@ def _lower(source: str):
 
 def test_clifford_module_is_stim_compatible() -> None:
     module = _lower("""
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 qubit[2] q;
@@ -28,7 +28,7 @@ measure q[1] -> c[1];
 
 def test_non_clifford_atom_angle_is_not_stim_compatible() -> None:
     module = _lower("""
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/atoms.inc";
 
 qubit[1] q;
@@ -46,7 +46,7 @@ measure q[0] -> c[0];
 
 def test_toy_module_becomes_stim_compatible_after_lowering_to_cliffords() -> None:
     module = _lower("""
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/toy.inc";
 
 qubit[2] q;

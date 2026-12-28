@@ -18,13 +18,13 @@ from qstack.passes import (
     lower_toy_to_clifford_t,
     optimize_cliffords,
 )
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 
 
 def main():
     registry = prepare_one_registry()
     with cold_cache(), StepLog() as log:
-        step = lower_toy_to_clifford_t(compile_qasm(PREPARE_ONE))
+        step = lower_toy_to_clifford_t(compile_syrup(PREPARE_ONE))
         step = optimize_cliffords(InlineCalls({"rotate"}).run(step))
         step = inject_syndrome_extraction(lower_t_injection(step, registry))
         step = lower_cliffords_to_atoms(lower_steane(step, registry))

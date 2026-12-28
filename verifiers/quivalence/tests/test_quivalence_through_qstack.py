@@ -19,7 +19,7 @@ from qstack.passes import (
 from qstack.passes import base, t_injection
 from qstack.passes.cliffords2h2 import CliffordsToH2Lowering
 from qstack.runtime import CallbackRegistry, Machine
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import VerificationError, installed_rule_backends
 from qstack.verification.instruments import project_instrument
 from qstack.verification.model import CaseTag
@@ -31,7 +31,7 @@ from tests.support import FOUR_T, ONE, fixup, require_backends, steane_step, ver
 
 def test_quivalence_accepts_the_global_phase_of_the_h2_lowering():
     # X lowers to U1(pi, 0), which is X up to a global phase.
-    step = CliffordsToH2Lowering().run(compile_qasm(ONE))
+    step = CliffordsToH2Lowering().run(compile_syrup(ONE))
     quivalence = next(backend for backend in installed_rule_backends() if backend.name == "quivalence")
     report = _check_step(step, backends=(quivalence,), cache=False)
     assert report.status == "VERIFIED"
@@ -41,7 +41,7 @@ def test_quivalence_accepts_the_global_phase_of_the_h2_lowering():
 
 def test_a_chain_through_t_injection_carries_the_selector_obligation():
     registry = CallbackRegistry()
-    atoms = lower_cliffords_to_atoms(lower_t_injection(compile_qasm(FOUR_T), registry))
+    atoms = lower_cliffords_to_atoms(lower_t_injection(compile_syrup(FOUR_T), registry))
 
     assert [report.status for report in atoms.reports] == ["VERIFIED_MODULO_CLASSICAL_OBLIGATIONS", "VERIFIED"]
     assert atoms.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
@@ -86,7 +86,7 @@ def test_a_wrong_encoder_is_refuted(change, monkeypatch):
 def test_encoder_width_is_decided_by_each_plugin(tmp_path):
     quivalence = pytest.importorskip("quivalence")
     registry = CallbackRegistry()
-    injected = lower_t_injection(compile_qasm(FOUR_T), registry)
+    injected = lower_t_injection(compile_syrup(FOUR_T), registry)
     step = lower_surface_code(injected, registry, distance=3)
     artifact = tmp_path / "surface-encoder.json"
     step.save(artifact)
@@ -118,7 +118,7 @@ def test_encoder_width_is_decided_by_each_plugin(tmp_path):
 
 def test_each_case_is_checked_on_its_own_branch(tmp_path):
     require_backends("pauliverse")
-    step = lower_t_injection(compile_qasm(FOUR_T), CallbackRegistry())
+    step = lower_t_injection(compile_syrup(FOUR_T), CallbackRegistry())
     rule = fixup(step)
     assert rule.case_tags == (CaseTag(0, "done", ((0, 0),)), CaseTag(0, "fixup", ((0, 1),)))
     # The four injections are four claims of one rule, checked once.
@@ -163,7 +163,7 @@ def test_cache_reuses_identity_and_whole_fixup_verdicts(tmp_path, monkeypatch, c
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
     caplog.set_level(logging.INFO, logger="qstack.verification")
     # The pass checks its step, so the cold check happens here.
-    step = lower_t_injection(compile_qasm(FOUR_T), CallbackRegistry())
+    step = lower_t_injection(compile_syrup(FOUR_T), CallbackRegistry())
     key = _cache_key(step, fixup(step))
     cold = step.report
     assert cold.status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
@@ -197,7 +197,7 @@ def test_cache_reuses_identity_and_whole_fixup_verdicts(tmp_path, monkeypatch, c
     monkeypatch.setattr(t_injection, "SOp", ZOp)
     caplog.clear()
     with pytest.raises(VerificationError) as refused:
-        lower_t_injection(compile_qasm(FOUR_T), CallbackRegistry())
+        lower_t_injection(compile_syrup(FOUR_T), CallbackRegistry())
     changed = refused.value.result
     # Only a helper's body changed: the rule names the same definition, but the projection, and the key, differ.
     changed_key = _cache_key(changed, fixup(changed))
@@ -226,7 +226,7 @@ def _make_mistake(monkeypatch, *, tags=None, cases=None, correction=None):
 
 
 def _lower_four_t():
-    return lower_t_injection(compile_qasm(FOUR_T), CallbackRegistry())
+    return lower_t_injection(compile_syrup(FOUR_T), CallbackRegistry())
 
 
 def _fixup_verdict(step):

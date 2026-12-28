@@ -12,7 +12,7 @@ from qstack.surface.parser import parse
 from qstack.validation import validate_module
 
 BELL_PROGRAM = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 qubit[2] q;

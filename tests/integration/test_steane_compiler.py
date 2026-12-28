@@ -17,7 +17,7 @@ from qstack.verification import VerificationError, generate_docket, installed_ru
 from qstack.verification.model import CaseTag
 from qstack.verification.verifier import _check_step
 
-_PROGRAM = """QSTACKQASM 0.1;
+_PROGRAM = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c; x q[0]; measure q[0] -> c[0];
 """
@@ -116,7 +116,7 @@ def test_the_steane_decoder_meets_its_premise() -> None:
 
 def test_steane_s_is_logical_s() -> None:
     # S S = Z and H Z H = X, so the program always measures 1.
-    source = lower(parse("""QSTACKQASM 0.1;
+    source = lower(parse("""syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c; h q[0]; s q[0]; s q[0]; h q[0]; measure q[0] -> c[0];"""))
     registry = CallbackRegistry()
@@ -129,7 +129,7 @@ def test_steane_refutes_s_on_each_qubit_alone(monkeypatch) -> None:
         pytest.skip("install ./verifiers/pauliverse")
     # S on every qubit is S-dagger on the code.
     monkeypatch.setattr(SteaneLowering, "_lower_s", SteaneLowering._lower_one_qubit)
-    source = lower(parse("""QSTACKQASM 0.1;
+    source = lower(parse("""syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c; s q[0]; measure q[0] -> c[0];"""))
     with pytest.raises(VerificationError) as error:

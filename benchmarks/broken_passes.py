@@ -43,23 +43,23 @@ from qstack.passes.contracts import FIXUP_CASES
 from qstack.passes.steane import SteaneLowering
 from qstack.passes.surface_code import SurfaceCodeLowering
 from qstack.runtime import CallbackRegistry, Machine
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import VerificationError
 
-HSSH = """QSTACKQASM 0.1;
+HSSH = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c;
 h q[0]; s q[0]; s q[0]; h q[0]; measure q[0] -> c[0];"""
 """S S is Z and H Z H is X, so the program measures 1; with S† for S it still does."""
 
-FOUR_T = """QSTACKQASM 0.1;
+FOUR_T = """syrup 0.1;
 include "qstack/cliffords.inc";
 include "qstack/magic.inc";
 qubit[1] q; bit[1] c;
 h q[0]; t q[0]; t q[0]; t q[0]; t q[0]; h q[0]; measure q[0] -> c[0];"""
 """Four T gates are Z, so the program measures 1."""
 
-BELL = """QSTACKQASM 0.1;
+BELL = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[2] q; bit[2] b;
 h q[0]; cx q[0], q[1]; measure q[0] -> b[0]; measure q[1] -> b[1];"""
@@ -125,37 +125,37 @@ def steane(source):
 CASES = {
     "steane-s": (
         mock.patch.object(SteaneLowering, "_lower_s", SteaneLowering._lower_one_qubit),
-        steane(compile_qasm(HSSH)),
+        steane(compile_syrup(HSSH)),
         7,
     ),
     "t-correction-z": (
         mock.patch.object(t_injection, "SOp", ZOp),
-        lambda registry: lower_t_injection(compile_qasm(FOUR_T), registry),
+        lambda registry: lower_t_injection(compile_syrup(FOUR_T), registry),
         2,
     ),
     "t-tags-swapped": (
         mock.patch.object(t_injection, "_CASE_TAGS", swapped(t_injection._CASE_TAGS)),
-        lambda registry: lower_t_injection(compile_qasm(FOUR_T), registry),
+        lambda registry: lower_t_injection(compile_syrup(FOUR_T), registry),
         None,
     ),
     "encoder-short": (
         mock.patch.object(base, "encoder", without_last_gate),
-        lambda registry: lower_steane(lower_t_injection(compile_qasm(FOUR_T), registry), registry),
+        lambda registry: lower_steane(lower_t_injection(compile_syrup(FOUR_T), registry), registry),
         None,
     ),
     "round-tags-swapped": (
         mock.patch.object(stabilizer_code, "check_tags", swapped_check_tags),
-        steane(inject_syndrome_extraction(compile_qasm(HSSH))),
+        steane(inject_syndrome_extraction(compile_syrup(HSSH))),
         None,
     ),
     "round-destabilizer": (
         nullcontext(),
-        lambda registry: SteaneShiftedZFixes().run(inject_syndrome_extraction(compile_qasm(HSSH))),
+        lambda registry: SteaneShiftedZFixes().run(inject_syndrome_extraction(compile_syrup(HSSH))),
         None,
     ),
     "preparation-destabilizer": (
         nullcontext(),
-        lambda registry: SurfaceShiftedXFixes(3).run(inject_syndrome_extraction(compile_qasm(BELL))),
+        lambda registry: SurfaceShiftedXFixes(3).run(inject_syndrome_extraction(compile_syrup(BELL))),
         None,
     ),
 }

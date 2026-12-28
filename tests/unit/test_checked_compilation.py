@@ -11,26 +11,26 @@ from qstack.passes import lower_cliffords_to_atoms, optimize_cliffords
 from qstack.runtime import Machine
 from qstack.dialect.core import KernelOp
 from xdsl.dialects.builtin import StringAttr
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import CheckedCompilation, VerificationError, generate_docket, verify
 from qstack.verification import verifier
 from tests.support import UnitaryBackend
 
 # H H cancels, so the program always measures 0.
-_HH = """QSTACKQASM 0.1;
+_HH = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c;
 h q[0]; h q[0]; measure q[0] -> c[0];"""
 
 # H T^4 H = H Z H = X, so the program always measures 1.
-_FOUR_T = """QSTACKQASM 0.1;
+_FOUR_T = """syrup 0.1;
 include "qstack/cliffords.inc";
 include "qstack/magic.inc";
 qubit[1] q; bit[1] c;
 h q[0]; t q[0]; t q[0]; t q[0]; t q[0]; h q[0]; measure q[0] -> c[0];"""
 
 # Lowered to atoms, H and S each need a rule backend.
-_HS = """QSTACKQASM 0.1;
+_HS = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c;
 h q[0]; s q[0]; measure q[0] -> c[0];"""
@@ -73,7 +73,7 @@ class _Delegate:
 
 
 def test_every_pass_returns_a_checked_result(checked_steps):
-    optimized = optimize_cliffords(compile_qasm(_HH))
+    optimized = optimize_cliffords(compile_syrup(_HH))
     atoms = lower_cliffords_to_atoms(optimized)
 
     assert isinstance(optimized, CheckedCompilation) and isinstance(atoms, CheckedCompilation)
@@ -96,7 +96,7 @@ def test_a_pass_prints_each_module_once_and_parses_nothing(tmp_path, monkeypatch
         printed.append(module)
         return module_text(module)
 
-    source = compile_qasm(_HH)
+    source = compile_syrup(_HH)
     with monkeypatch.context() as patch:
         patch.setattr(compilation.tempfile, "mkstemp", unexpected)
         patch.setattr(compilation, "module_text", counting)
@@ -113,7 +113,7 @@ def test_a_pass_prints_each_module_once_and_parses_nothing(tmp_path, monkeypatch
 
 
 def test_compiling_from_a_checked_result_checks_only_the_new_step(checked_steps):
-    optimized = optimize_cliffords(compile_qasm(_HH))
+    optimized = optimize_cliffords(compile_syrup(_HH))
     checked_steps.clear()
 
     atoms = lower_cliffords_to_atoms(optimized)
@@ -123,21 +123,21 @@ def test_compiling_from_a_checked_result_checks_only_the_new_step(checked_steps)
 
 
 def test_a_program_never_compiled_is_its_own_source():
-    checked = verify(CompilationResult.from_module(compile_qasm(_HH)))
+    checked = verify(CompilationResult.from_module(compile_syrup(_HH)))
 
     assert (checked.reports, checked.report, checked.status) == ((), None, "VERIFIED")
 
 
 def test_the_status_is_the_weakest_along_the_chain(no_installed_backends):
     # Without a backend, cancelling H H is unsupported; the atoms step after it has only identity rules.
-    atoms = lower_cliffords_to_atoms(optimize_cliffords(compile_qasm(_HH)))
+    atoms = lower_cliffords_to_atoms(optimize_cliffords(compile_syrup(_HH)))
 
     assert [report.status for report in atoms.reports] == ["UNSUPPORTED", "VERIFIED"]
     assert atoms.status == "UNSUPPORTED"
 
 
 def test_without_backends_a_pass_returns_an_unsupported_result(no_installed_backends):
-    step = lower_cliffords_to_atoms(compile_qasm(_HS))
+    step = lower_cliffords_to_atoms(compile_syrup(_HS))
 
     assert isinstance(step, CheckedCompilation)
     assert step.status == step.report.status == "UNSUPPORTED"
@@ -145,7 +145,7 @@ def test_without_backends_a_pass_returns_an_unsupported_result(no_installed_back
 
 
 def test_verify_tries_new_backends_on_what_is_unsupported(no_installed_backends, checked_steps):
-    first = optimize_cliffords(compile_qasm(_HS))
+    first = optimize_cliffords(compile_syrup(_HS))
     step = lower_cliffords_to_atoms(first)
     assert [report.status for report in step.reports] == ["VERIFIED", "UNSUPPORTED"]
     checked_steps.clear()
@@ -160,7 +160,7 @@ def test_verify_tries_new_backends_on_what_is_unsupported(no_installed_backends,
 
 
 def test_verify_keeps_rules_a_backend_verified_before(no_installed_backends):
-    step = lower_cliffords_to_atoms(compile_qasm(_HS))
+    step = lower_cliffords_to_atoms(compile_syrup(_HS))
     backend = no_installed_backends[0]
     first_rule = []
 
@@ -182,7 +182,7 @@ def test_verify_keeps_rules_a_backend_verified_before(no_installed_backends):
 
 
 def test_verify_checks_an_unsupported_result_from_scratch(no_installed_backends):
-    step = lower_cliffords_to_atoms(compile_qasm(_HS))
+    step = lower_cliffords_to_atoms(compile_syrup(_HS))
     main = next(op for op in step.module.body.ops if isinstance(op, KernelOp))
     main.attributes["marker"] = StringAttr("edited after compiling")
 
@@ -194,7 +194,7 @@ def test_verify_checks_an_unsupported_result_from_scratch(no_installed_backends)
 
 
 def test_a_refuted_step_raises_with_its_report():
-    first = optimize_cliffords(compile_qasm(_HH))
+    first = optimize_cliffords(compile_syrup(_HH))
     second = lower_cliffords_to_atoms(first)
     forged = replace(second, witness=first.witness)
 
@@ -210,7 +210,7 @@ def test_a_refuted_step_raises_with_its_report():
 
 
 def test_a_refuted_step_stays_refuted(tmp_path, monkeypatch):
-    first = optimize_cliffords(compile_qasm(_HH))
+    first = optimize_cliffords(compile_syrup(_HH))
     second = lower_cliffords_to_atoms(first)
     with pytest.raises(VerificationError) as error:
         verify(replace(second, witness=first.witness))
@@ -228,14 +228,14 @@ def test_a_refuted_step_stays_refuted(tmp_path, monkeypatch):
 
 
 def test_verify_takes_no_saved_step(tmp_path):
-    step = optimize_cliffords(compile_qasm(_HH)).save(tmp_path / "step.json")
+    step = optimize_cliffords(compile_syrup(_HH)).save(tmp_path / "step.json")
 
     with pytest.raises(TypeError):
         verify(step.artifact_path)
 
 
 def test_the_docket_renders_the_report_of_a_pass_without_checking(tmp_path, monkeypatch):
-    step = optimize_cliffords(compile_qasm(_HH))
+    step = optimize_cliffords(compile_syrup(_HH))
 
     def no_check(*args, **kwargs):
         raise AssertionError("the docket checked the step again")
@@ -250,7 +250,7 @@ def test_the_docket_renders_the_report_of_a_pass_without_checking(tmp_path, monk
 def test_each_pass_logs_its_verdict_and_timings(caplog, no_installed_backends):
     caplog.set_level(logging.INFO, logger="qstack.passes")
 
-    lower_cliffords_to_atoms(optimize_cliffords(compile_qasm(_HS)))
+    lower_cliffords_to_atoms(optimize_cliffords(compile_syrup(_HS)))
 
     lines = [record.getMessage() for record in caplog.records if record.name == "qstack.passes"]
     assert [line.split()[:2] for line in lines] == [

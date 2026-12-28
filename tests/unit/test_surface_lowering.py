@@ -10,13 +10,13 @@ from xdsl.dialects.builtin import ModuleOp
 
 from qstack.dialect.core import AllocOp, DecoderOp, KernelOp, SelectorOp
 from qstack.runtime import CallbackRegistry, Machine
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.surface.parser import parse
 from qstack.validation import validate_module
 
 
 def _module(src: str) -> ModuleOp:
-    module = compile_qasm(src)
+    module = compile_syrup(src)
     assert isinstance(module, ModuleOp)
     return module
 
@@ -31,7 +31,7 @@ def _kernel(module: ModuleOp, name: str) -> KernelOp:
 
 
 WRAPPER = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 def flip(qubit q) {
@@ -63,7 +63,7 @@ def test_wrapper_def_threads_a_call_result_back_out() -> None:
 
 
 SWITCH_MEASURE = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 extern choose(bit) -> int;
@@ -110,7 +110,7 @@ def test_switch_case_measuring_a_live_qubit_gets_a_reset() -> None:
 
 
 REPEATED_MEASUREMENT = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 extern choose2(bit, bit) -> int;
@@ -140,7 +140,7 @@ def test_repeated_measurement_of_a_parameter_allocates_one_replacement_each_time
 
 
 UNUSED_DECLARATION = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 def with_spare(qubit q) {
@@ -166,7 +166,7 @@ def test_unreferenced_qubit_declaration_is_omitted_from_allocation() -> None:
 
 def test_unmeasured_local_ancilla_is_a_compile_error() -> None:
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 def leaves_ancilla(qubit q) {
@@ -185,7 +185,7 @@ measure q[0] -> c[0];
 
 def test_unconsumed_bit_is_a_compile_error() -> None:
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 def leaves_bit(qubit q) {
@@ -204,7 +204,7 @@ measure q[0] -> c[0];
 
 def test_unmeasured_top_level_qubit_is_a_compile_error() -> None:
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 qubit[1] q;
@@ -238,7 +238,7 @@ def _run(module: ModuleOp, shots: int = 200) -> dict:
 
 
 REPETITION = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 extern majority(bit, bit, bit) -> bit;
@@ -266,7 +266,7 @@ def test_for_is_unrolled_and_a_decoder_call_lowers_to_decode() -> None:
 
 def test_for_range_with_a_step_is_inclusive() -> None:
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[5] q;
 bit[5] c;
@@ -280,7 +280,7 @@ for int i in [0:4] { measure q[i] -> c[i]; }
 
 def test_measuring_a_local_and_using_it_again_allocates_a_fresh_qubit() -> None:
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q;
 bit[2] c;
@@ -296,7 +296,7 @@ measure q[0] -> c[1];
 
 
 ARM_QREG = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 extern flip_if(bit) -> int;
@@ -337,7 +337,7 @@ def test_a_qubit_measured_before_a_switch_can_be_used_in_an_arm() -> None:
     """The measured name holds a fresh |0>, which the switch passes to its arms."""
 
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 extern flip_if(bit) -> int;
 def f(qubit q) {
@@ -358,7 +358,7 @@ measure q[0] -> c[0];
 
 def test_a_measured_qubit_not_used_again_is_retired() -> None:
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[2] q;
 bit[2] c;
@@ -375,7 +375,7 @@ def test_an_ancilla_used_only_inside_an_arm_must_be_declared_there() -> None:
     # a[0] is replaced after its measurement and used in an arm, so it passes
     # through the switch and comes back unmeasured.
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 extern flip_if(bit) -> int;
 def f(qubit q) {
@@ -400,12 +400,12 @@ measure q[0] -> c[0];
 def test_while_does_not_parse() -> None:
     # A loop whose length depends on measurements is a recursive def.
     with pytest.raises(UnexpectedInput):
-        parse("QSTACKQASM 0.1;\nextern s(bit) -> int;\nbit m;\nwhile (s(m)) { }\n")
+        parse("syrup 0.1;\nextern s(bit) -> int;\nbit m;\nwhile (s(m)) { }\n")
 
 
 def test_a_qubit_declared_in_a_for_body_is_local_to_each_iteration() -> None:
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q;
 bit[3] c;
@@ -425,7 +425,7 @@ measure q[0] -> c[2];
 
 def test_single_qubits_and_bits_are_declared_without_a_size() -> None:
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 def flip(qubit q) { x q; }
 qubit q;
@@ -439,7 +439,7 @@ measure q -> m;
 
 
 _HEADER = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 extern to_int(bit) -> int;
 def flip(qubit q) { x q; }
@@ -464,7 +464,7 @@ def test_misused_defs_gates_and_selectors_are_compile_errors(statements: str, me
 
 def test_the_result_type_decides_the_callback_kind() -> None:
     module = _module(
-        "QSTACKQASM 0.1;\nextern s(bit) -> int;\nextern d(bit, bit) -> bit;\nqubit q;\nbit m;\nmeasure q -> m;\n"
+        "syrup 0.1;\nextern s(bit) -> int;\nextern d(bit, bit) -> bit;\nqubit q;\nbit m;\nmeasure q -> m;\n"
     )
     callbacks = [(type(op), op.sym_name.data) for op in module.body.ops if isinstance(op, (SelectorOp, DecoderOp))]
     assert callbacks == [(SelectorOp, "s"), (DecoderOp, "d")]
@@ -472,12 +472,12 @@ def test_the_result_type_decides_the_callback_kind() -> None:
 
 def test_an_extern_returns_bit_or_int() -> None:
     with pytest.raises(NotImplementedError, match="result must be bit \\(a decoder\\) or int \\(a selector\\)"):
-        _module("QSTACKQASM 0.1;\nextern s(bit) -> qubit;\n")
+        _module("syrup 0.1;\nextern s(bit) -> qubit;\n")
 
 
 def test_an_extern_declared_bool_does_not_parse() -> None:
     with pytest.raises(UnexpectedInput):
-        parse("QSTACKQASM 0.1;\nextern s(bit) -> bool;\n")
+        parse("syrup 0.1;\nextern s(bit) -> bool;\n")
 
 
 @pytest.mark.parametrize(
@@ -492,7 +492,7 @@ def test_an_extern_declared_bool_does_not_parse() -> None:
     ],
 )
 def test_a_callback_is_used_as_its_result_type_says(declaration: str, statements: str, message: str) -> None:
-    source = f'QSTACKQASM 0.1;\ninclude "qstack/cliffords.inc";\n{declaration}\nqubit q;\nbit m;\nmeasure q -> m;\n{statements}\n'
+    source = f'syrup 0.1;\ninclude "qstack/cliffords.inc";\n{declaration}\nqubit q;\nbit m;\nmeasure q -> m;\n{statements}\n'
     with pytest.raises(ValueError, match=message):
         _module(source)
 
@@ -500,4 +500,4 @@ def test_a_callback_is_used_as_its_result_type_says(declaration: str, statements
 @pytest.mark.parametrize("declaration", ["qreg q[1];", "creg c[1];"])
 def test_openqasm_2_declarations_are_rejected(declaration: str) -> None:
     with pytest.raises(NotImplementedError, match="unknown apply target"):
-        _module(f"QSTACKQASM 0.1;\n{declaration}\n")
+        _module(f"syrup 0.1;\n{declaration}\n")

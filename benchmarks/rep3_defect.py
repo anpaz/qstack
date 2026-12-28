@@ -17,10 +17,10 @@ import qstack.verification.verifier as verifier
 from qstack.passes import lower_toy_to_clifford_t
 from qstack.passes.rep3_bit import lower_rep3_bit
 from qstack.runtime import CallbackRegistry, Machine
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import VerificationError
 
-PROGRAM = """QSTACKQASM 0.1;
+PROGRAM = """syrup 0.1;
 include "qstack/toy.inc";
 
 extern repeat_until_zero(bit) -> int;
@@ -48,7 +48,7 @@ measure q[0] -> c[0];
 def main(shots):
     registry = CallbackRegistry()
     registry.selector("repeat_until_zero")(lambda bits: "0" if bits[0] == 0 else "1")
-    clifford = lower_toy_to_clifford_t(compile_qasm(PROGRAM))
+    clifford = lower_toy_to_clifford_t(compile_syrup(PROGRAM))
     print("source:", dict(Counter(Machine(num_qubits=4, registry=registry).eval(clifford, shots=shots).histogram())))
 
     with mock.patch.object(verifier, "installed_rule_backends", lambda: ()):

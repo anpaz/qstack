@@ -18,11 +18,11 @@ import time
 from qstack.compilation import parse_module
 from qstack.passes import lower_surface_code, lower_t_injection
 from qstack.runtime import CallbackRegistry
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import installed_rule_backends
 from qstack.verification.rules import check_structural_rule
 
-ONE_T = """QSTACKQASM 0.1;
+ONE_T = """syrup 0.1;
 include "qstack/cliffords.inc";
 include "qstack/magic.inc";
 qubit[1] q; bit[1] c;
@@ -39,7 +39,7 @@ def main():
     print(f"{'d':>3} {'qubits':>7} {'gates':>6} {'median (ms)':>12}  verdict")
     for distance in args.distances:
         registry = CallbackRegistry()
-        step = lower_surface_code(lower_t_injection(compile_qasm(ONE_T), registry), registry, distance=distance)
+        step = lower_surface_code(lower_t_injection(compile_syrup(ONE_T), registry), registry, distance=distance)
         (rule,) = (rule for rule in step.witness.rules if rule.kind == "encoder")
         source = parse_module(step.artifact.source)
         projected = check_structural_rule(rule, source, step.module, step.witness.encoding)

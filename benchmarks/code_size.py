@@ -27,7 +27,7 @@ GROUPS = {
     "Steps: printing, hashing, saving and loading": ["compilation.py"],
     "Frontend: parser, grammar, include files, translation": [
         "surface/*.py",
-        "surface/qasm.lark",
+        "surface/syrup.lark",
         "surface/includes/*.inc",
     ],
     "Pass framework, passes, witness builder": ["passes/[!_]*.py", "verification/builder.py"],

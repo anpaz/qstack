@@ -15,7 +15,7 @@ from qstack.passes import (
     lower_t_injection,
 )
 from qstack.runtime import CallbackRegistry, Machine, StimQPU
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 import qstack.verification.builder as builder
 import qstack.verification.witness_check as witness_check
 from qstack.compilation import CompilationResult
@@ -24,14 +24,14 @@ from qstack.verification.patterns import pattern_circuit
 from qstack.verification.verifier import _check_step
 from tests.support import prepare_one_example
 
-_ALL_GATES = """QSTACKQASM 0.1; include "qstack/cliffords.inc";
+_ALL_GATES = """syrup 0.1; include "qstack/cliffords.inc";
         def gates(qubit a, qubit b) { x a; y a; z a; h a; s a; cx a,b; }
         def main() {}"""
 
 
 def bell(basis):
     rotations = "h q[0]; h q[1];" if basis == "X" else ""
-    return compile_qasm(f"""QSTACKQASM 0.1;
+    return compile_syrup(f"""syrup 0.1;
         include "qstack/cliffords.inc";
         qubit[2] q; bit[2] b;
         h q[0]; cx q[0],q[1]; {rotations}
@@ -76,7 +76,7 @@ def require_pauliverse():
 @pytest.mark.parametrize("distance", [3, 5])
 def test_all_signed_logical_gates(distance):
     require_pauliverse()
-    source = compile_qasm(_ALL_GATES)
+    source = compile_syrup(_ALL_GATES)
     step = lower_surface_code(source, CallbackRegistry(), distance=distance)
     assert step.witness.encoding.physical_qubits == distance**2 + (distance - 1) ** 2
     assert _check_step(step, cache=False).status == "VERIFIED"
@@ -108,7 +108,7 @@ def test_logical_generators_transform_exactly():
             result.append(local, gate.wires)
         return result
 
-    source = compile_qasm(_ALL_GATES)
+    source = compile_syrup(_ALL_GATES)
     for rule in code.run(source).witness.rules:
         if rule.kind == "gate":
             logical, physical = tableau(rule.source), tableau(rule.target)
@@ -133,7 +133,7 @@ def test_read_z_is_the_parity_under_logical_z_and_the_readout_premises_it():
     width = code.encoding.physical_qubits
     for bits in product((0, 1), repeat=width):
         assert read_z.function(bits) == sum(bits[q] for q in code.logical_z) % 2
-    program = compile_qasm("""QSTACKQASM 0.1; include "qstack/cliffords.inc";
+    program = compile_syrup("""syrup 0.1; include "qstack/cliffords.inc";
         qubit[1] q; bit[1] c; measure q[0] -> c[0];""")
     (measurement,) = (rule for rule in code.run(program).witness.rules if rule.kind == "measurement")
     assert measurement.decoder_premise.logical_z == code.encoding.logical_z
@@ -159,7 +159,7 @@ def test_projected_zero_in_every_preparation_branch():
 
     qpu = BranchQPU(n + 1)
     registry = CallbackRegistry()
-    program = compile_qasm("""QSTACKQASM 0.1; include "qstack/cliffords.inc";
+    program = compile_syrup("""syrup 0.1; include "qstack/cliffords.inc";
         qubit[1] q; bit[1] c; measure q[0] -> c[0];""")
     step = lower_surface_code(program, registry, distance=3)
     machine = Machine(num_qubits=n + 1, registry=registry, qpu=qpu)

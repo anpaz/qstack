@@ -10,9 +10,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from qstack.runtime import CallbackRegistry
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 
-PREPARE_ONE = """QSTACKQASM 0.1;
+PREPARE_ONE = """syrup 0.1;
 include "qstack/toy.inc";
 
 extern repeat_until_one(bit) -> int;
@@ -53,8 +53,8 @@ def ghz(qubits: int):
     """A GHZ state on ``qubits`` qubits, as H and a chain of CNOTs, measured in the Z basis."""
     body = " ".join(["h q[0];", *(f"cx q[{i}], q[{i + 1}];" for i in range(qubits - 1))])
     measurements = " ".join(f"measure q[{i}] -> b[{i}];" for i in range(qubits))
-    return compile_qasm(
-        f'QSTACKQASM 0.1;\ninclude "qstack/cliffords.inc";\nqubit[{qubits}] q; bit[{qubits}] b;\n{body}\n{measurements}'
+    return compile_syrup(
+        f'syrup 0.1;\ninclude "qstack/cliffords.inc";\nqubit[{qubits}] q; bit[{qubits}] b;\n{body}\n{measurements}'
     )
 
 

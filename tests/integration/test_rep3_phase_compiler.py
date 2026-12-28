@@ -4,10 +4,10 @@ from qstack.surface.lowering import lower
 from qstack.surface.parser import parse
 from qstack.validation import validate_module
 
-_PROGRAM = '''QSTACKQASM 0.1;
+_PROGRAM = """syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c; x q[0]; measure q[0] -> c[0];
-'''
+"""
 
 
 def test_phase_rep3_is_kernel_only_and_executes() -> None:

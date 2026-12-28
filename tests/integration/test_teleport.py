@@ -16,7 +16,7 @@ from qstack.validation import validate_module
 
 def _teleport_program(prep_gate: str) -> str:
     return f"""
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 extern teleport_fix(bit, bit) -> int;
@@ -73,7 +73,7 @@ def test_teleport_returns_both_qubit_parameters() -> None:
     """A definition returns every qubit parameter, even one measured and replaced with a fresh |0> inside the body."""
 
     source = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 extern teleport_fix(bit, bit) -> int;

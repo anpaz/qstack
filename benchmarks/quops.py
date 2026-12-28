@@ -33,16 +33,16 @@ from qstack.passes import (
     lower_t_injection,
 )
 from qstack.runtime import CallbackRegistry
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 
 COLUMNS = ("width", "layers", "distance", "t_gates", "physical_data_qubits", "atom_gates", *FIELDS)
 
 
 def quops_like(width: int, layers: int, seed: int) -> tuple[str, int]:
-    """The program's QSTACKQASM and its number of T gates."""
+    """The program's Syrup and its number of T gates."""
     rng = Random(seed)
     lines = [
-        "QSTACKQASM 0.1;",
+        "syrup 0.1;",
         'include "qstack/cliffords.inc";',
         'include "qstack/magic.inc";',
         f"qubit[{width}] q;",
@@ -77,7 +77,7 @@ def main():
         registry = CallbackRegistry()
 
         def compile_steps():
-            injected = lower_t_injection(compile_qasm(source), registry)
+            injected = lower_t_injection(compile_syrup(source), registry)
             scheduled = inject_syndrome_extraction(injected)
             encoded = lower_surface_code(scheduled, registry, distance=distance)
             return [injected, scheduled, encoded, lower_cliffords_to_atoms(encoded)]

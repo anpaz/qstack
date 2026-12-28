@@ -1,4 +1,4 @@
-"""Resolution of QSTACKQASM ISA include files."""
+"""Resolution of Syrup ISA include files."""
 
 from __future__ import annotations
 
@@ -11,12 +11,9 @@ from xdsl.irdl import IRDLOperation
 
 from qstack.dialect.registry import get_isa_op
 
-
 _INCLUDE_DIR = Path(__file__).with_name("includes")
 _PRAGMA_RE = re.compile(r"#pragma\s+qstack\.isa\s+([A-Za-z_][A-Za-z0-9_]*)\s*;")
-_GATE_RE = re.compile(
-    r"\bgate\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(([^)]*)\))?\s+([^;]+);"
-)
+_GATE_RE = re.compile(r"\bgate\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\(([^)]*)\))?\s+([^;]+);")
 
 
 @dataclass(frozen=True)

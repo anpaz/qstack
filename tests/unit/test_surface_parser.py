@@ -5,7 +5,7 @@ import pytest
 from qstack.surface.parser import parse
 
 PREPARE_ONE = """
-QSTACKQASM 0.1;
+syrup 0.1;
 include "qstack/cliffords.inc";
 
 extern repeat_until_one(bit) -> int;
@@ -44,11 +44,11 @@ def test_prepare_one_parses() -> None:
     "snippet",
     [
         # Just a header + extern.
-        "QSTACKQASM 0.1;\nextern majority_vote(bit, bit, bit) -> bit;\n",
+        "syrup 0.1;\nextern majority_vote(bit, bit, bit) -> bit;\n",
         # gate stmt with multi-qubit args
-        "QSTACKQASM 0.1;\ndef f(qubit a, qubit b) { cx a, b; }\n",
+        "syrup 0.1;\ndef f(qubit a, qubit b) { cx a, b; }\n",
         # measure with a bit register index
-        "QSTACKQASM 0.1;\nqreg q[1]; bit[1] c; measure q[0] -> c[0];\n",
+        "syrup 0.1;\nqreg q[1]; bit[1] c; measure q[0] -> c[0];\n",
     ],
 )
 def test_smaller_snippets_parse(snippet: str) -> None:
@@ -57,17 +57,17 @@ def test_smaller_snippets_parse(snippet: str) -> None:
 
 def test_invalid_program_errors() -> None:
     with pytest.raises(Exception):
-        parse("this is not qasm")
+        parse("this is not syrup")
 
 
 def test_missing_header_errors() -> None:
-    # The QSTACKQASM directive is mandatory; bare programs are rejected.
+    # The Syrup directive is mandatory; bare programs are rejected.
     with pytest.raises(Exception):
         parse("qubit[1] q; bit[1] c; measure q[0] -> c[0];\n")
 
 
 def test_openqasm_header_is_rejected() -> None:
-    # QSTACKQASM is intentionally not OpenQASM 3.0 — wrong directive must fail.
+    # Syrup is intentionally not OpenQASM 3.0 — wrong directive must fail.
     with pytest.raises(Exception):
         parse("OPENQASM 3.0;\nqreg q[1];\n")
 
@@ -75,11 +75,11 @@ def test_openqasm_header_is_rejected() -> None:
 @pytest.mark.parametrize(
     "snippet",
     [
-        "QSTACKQASM 0.1;\nqreg q[3]; for int i in [0:2] { x q[i]; }\n",
-        "QSTACKQASM 0.1;\nqreg q[3]; for uint[8] i in [0:2:2] { x q[i]; }\n",
-        "QSTACKQASM 0.1;\nqreg q[3]; for int i in {0, 2} { x q[i]; }\n",
-        "QSTACKQASM 0.1;\nextern maj(bit, bit, bit) -> bit;\nbit b = maj(c[0], c[1], c[2]);\n",
-        "QSTACKQASM 0.1;\nextern maj(bit, bit, bit) -> bit;\nb = maj(c[0], c[1], c[2]);\n",
+        "syrup 0.1;\nqreg q[3]; for int i in [0:2] { x q[i]; }\n",
+        "syrup 0.1;\nqreg q[3]; for uint[8] i in [0:2:2] { x q[i]; }\n",
+        "syrup 0.1;\nqreg q[3]; for int i in {0, 2} { x q[i]; }\n",
+        "syrup 0.1;\nextern maj(bit, bit, bit) -> bit;\nbit b = maj(c[0], c[1], c[2]);\n",
+        "syrup 0.1;\nextern maj(bit, bit, bit) -> bit;\nb = maj(c[0], c[1], c[2]);\n",
     ],
 )
 def test_new_statements_parse(snippet: str) -> None:
@@ -87,7 +87,7 @@ def test_new_statements_parse(snippet: str) -> None:
 
 
 def test_a_case_label_takes_no_colon() -> None:
-    head = "QSTACKQASM 0.1;\nextern s(bit) -> int;\nbit m;\n"
+    head = "syrup 0.1;\nextern s(bit) -> int;\nbit m;\n"
     parse(head + "switch (s(m)) { case 0 { } }\n")
     with pytest.raises(Exception):
         parse(head + "switch (s(m)) { case 0: { } }\n")

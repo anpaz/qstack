@@ -10,7 +10,7 @@ from qstack.passes import inject_syndrome_extraction, lower_steane, lower_t_inje
 from qstack.passes import t_injection
 from qstack.runtime import CallbackRegistry, Machine
 from qstack.runtime.analysis import check_stim_compatible
-from qstack.surface import compile_qasm
+from qstack.surface import compile_syrup
 from qstack.verification import installed_rule_backends
 from qstack.verification.instruments import project_instrument
 from qstack.verification.model import CaseTag, PatternOp, ValueRef
@@ -19,7 +19,7 @@ from qstack.verification.verifier import _check_step
 from tests.support import FOUR_T, fixup
 
 # A T inside a kernel that main calls.
-_ROTATE = """QSTACKQASM 0.1;
+_ROTATE = """syrup 0.1;
 include "qstack/cliffords.inc";
 include "qstack/magic.inc";
 def rotate(qubit q) { h q; t q; }
@@ -27,7 +27,7 @@ qubit[1] q; bit[1] c;
 rotate(q[0]); measure q[0] -> c[0];"""
 
 # A T inside a kernel that calls itself through a select.
-_PREPARE_ONE = """QSTACKQASM 0.1;
+_PREPARE_ONE = """syrup 0.1;
 include "qstack/cliffords.inc";
 include "qstack/magic.inc";
 extern repeat_until_one(bit) -> int;
@@ -53,7 +53,7 @@ def _require_backends():
 
 
 def test_t_gates_run_before_and_after_injection():
-    source = compile_qasm(FOUR_T)
+    source = compile_syrup(FOUR_T)
     text = module_text(source)
     assert module_text(parse_module(text)) == text
     assert not check_stim_compatible(source).ok
@@ -71,7 +71,7 @@ def test_t_gates_run_before_and_after_injection():
 
 
 def test_a_program_without_t_gates_gains_nothing():
-    source = compile_qasm("""QSTACKQASM 0.1;
+    source = compile_syrup("""syrup 0.1;
 include "qstack/cliffords.inc";
 qubit[1] q; bit[1] c; h q[0]; measure q[0] -> c[0];""")
     step = lower_t_injection(source, CallbackRegistry())
@@ -95,7 +95,7 @@ def test_fixup_ids_are_independent_of_site_order(monkeypatch):
             return replacement
 
         monkeypatch.setattr(t_injection.TInjectionLowering, "_inject", annotated_injection)
-        step = lower_t_injection(compile_qasm(FOUR_T), CallbackRegistry())
+        step = lower_t_injection(compile_syrup(FOUR_T), CallbackRegistry())
         return {rule.target: rule.id for rule in step.witness.rules if rule.kind == "fixup"}
 
     first = compile_with_annotations(("a", "b", "a", "b"))
@@ -104,7 +104,7 @@ def test_fixup_ids_are_independent_of_site_order(monkeypatch):
 
 
 def test_fixup_id_includes_a_nested_helper_body():
-    source = compile_qasm(FOUR_T)
+    source = compile_syrup(FOUR_T)
     step = lower_t_injection(source, CallbackRegistry())
     rule = fixup(step)
     # The fixup calls outer, which calls inner. Only inner's gate changes.
@@ -118,7 +118,7 @@ def test_fixup_id_includes_a_nested_helper_body():
     )
 
     def projected_id(gate):
-        helpers = compile_qasm(f"""QSTACKQASM 0.1;
+        helpers = compile_syrup(f"""syrup 0.1;
 include "qstack/cliffords.inc";
 def inner(qubit q) {{ {gate} q; }}
 def outer(qubit q) {{ inner(q); }}
@@ -144,7 +144,7 @@ qubit[1] q; bit[1] c; outer(q[0]); measure q[0] -> c[0];""")
     ids=["overlap", "no-such-select", "no-such-case", "no-such-bit"],
 )
 def test_a_malformed_tag_is_refuted(tags, message):
-    source = compile_qasm(FOUR_T)
+    source = compile_syrup(FOUR_T)
     step = lower_t_injection(source, CallbackRegistry())
     forged = replace(fixup(step), case_tags=tags)
     verdict = check_structural_rule(forged, source, step.module, step.witness.encoding)
@@ -153,7 +153,7 @@ def test_a_malformed_tag_is_refuted(tags, message):
 
 
 def test_only_a_preparation_or_a_fixup_rule_tags_select_cases():
-    source = compile_qasm(FOUR_T)
+    source = compile_syrup(FOUR_T)
     step = lower_t_injection(source, CallbackRegistry())
     identity = next(rule for rule in step.witness.rules if rule.kind == "identity")
     tagged = replace(identity, case_tags=(CaseTag(0, "done", ()),))
@@ -165,7 +165,7 @@ def test_only_a_preparation_or_a_fixup_rule_tags_select_cases():
 def test_steane_after_injection_encodes_the_magic_states():
     _require_backends()
     registry = CallbackRegistry()
-    injected = lower_t_injection(compile_qasm(FOUR_T), registry)
+    injected = lower_t_injection(compile_syrup(FOUR_T), registry)
     step = lower_steane(injected, registry)
     text = module_text(step.module)
     assert module_text(parse_module(text)) == text
@@ -198,7 +198,7 @@ def test_steane_after_injection_encodes_the_magic_states():
 
 
 def test_a_call_whose_callee_gains_the_selector_is_an_identity():
-    step = lower_t_injection(compile_qasm(_ROTATE), CallbackRegistry())
+    step = lower_t_injection(compile_syrup(_ROTATE), CallbackRegistry())
     # @rotate now reaches the injection's selector, a callback source the pass
     # introduces.  Only the select that invokes it lists it; the call that
     # reaches it through @rotate does not, so the call is copied as it is.
@@ -211,7 +211,7 @@ def test_a_call_whose_callee_gains_the_selector_is_an_identity():
 def test_a_t_in_a_recursive_kernel_verifies_through_steane():
     _require_backends()
     registry = CallbackRegistry()
-    injected = lower_t_injection(compile_qasm(_PREPARE_ONE), registry)
+    injected = lower_t_injection(compile_syrup(_PREPARE_ONE), registry)
     assert _check_step(injected).status == "VERIFIED_MODULO_CLASSICAL_OBLIGATIONS"
     # The select, the recursive call and main's call each reach the selector
     # through @prepare_one; both calls are claims of one identity rule.

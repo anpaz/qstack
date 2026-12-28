@@ -39,7 +39,7 @@ def test_passes_and_verification_import_in_either_order(first) -> None:
 
 
 def _toy(program: str):
-    return lower(parse(f"""QSTACKQASM 0.1;
+    return lower(parse(f"""syrup 0.1;
 include "qstack/toy.inc";
 qubit[1] q; bit[1] c; {program} measure q[0] -> c[0];"""))
 
