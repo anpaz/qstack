@@ -1,0 +1,9 @@
+pass                                 verdict                                  rules  compile (s)  check (s)
+qstack.toy-to-clifford-t             VERIFIED                                     9         0.02       0.74
+qstack.inline                        VERIFIED                                    11         0.01       0.02
+qstack.clifford-peephole             VERIFIED                                    11         0.01       0.02
+qstack.t-injection                   VERIFIED_MODULO_CLASSICAL_OBLIGATIONS       10         0.02       0.02
+qstack.inject-syndrome-extraction    VERIFIED                                    12         0.02       0.03
+qstack.steane                        VERIFIED_MODULO_CLASSICAL_OBLIGATIONS       12         0.16       0.11
+qstack.cliffords-to-atoms            VERIFIED                                    28         0.45       0.25
+final status: VERIFIED_MODULO_CLASSICAL_OBLIGATIONS

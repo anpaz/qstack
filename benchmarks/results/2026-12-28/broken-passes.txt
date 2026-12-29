@@ -1,0 +1,15 @@
+steane-s: compiled with no backend (UNSUPPORTED), outcomes {(1,): 100}
+steane-s: REFUTED, 1 of 5 rules; the others {'VERIFIED': 4}
+  gate rule, by pauliverse: encoded Bell stabilizer XXXXXXXX is not preserved
+t-correction-z: compiled with no backend (UNSUPPORTED), outcomes {(0,): 56, (1,): 44}
+t-correction-z: REFUTED, 1 of 5 rules; the others {'VERIFIED': 4}
+  fixup rule, by quivalence: on measurement outcome 1, the target is not a multiple of the source (error 0.5)
+t-tags-swapped: REFUTED, 1 of 5 rules; the others {'VERIFIED': 4}
+  fixup rule, by quivalence: on measurement outcome 0, the target is not a multiple of the source (error 0.5)
+encoder-short: REFUTED, 1 of 9 rules; the others {'VERIFIED': 8}
+  encoder rule, by pauliverse: the target does not encode every state: encoded Bell stabilizer IXXXIIX is not preserved
+round-tags-swapped: REFUTED, 1 of 6 rules; the others {'VERIFIED': 5}
+  fixup rule, by pauliverse: encoded Bell stabilizer XXIXX is not preserved
+round-destabilizer: VERIFIED_MODULO_CLASSICAL_OBLIGATIONS
+preparation-destabilizer: REFUTED, 1 of 6 rules; the others {'VERIFIED': 5}
+  preparation rule, by pauliverse: prepared state fails signed stabilizer +XXIXIIIIIIIII

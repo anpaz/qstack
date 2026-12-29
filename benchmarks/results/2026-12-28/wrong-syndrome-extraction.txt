@@ -1,0 +1,4 @@
+check 0 (support, measured in X): ((0, 1, 3, 4), False)
+drop     REFUTED: pauliverse: encoded Bell stabilizer ZZIZZ is not preserved
+logical  REFUTED: pauliverse: encoded Bell stabilizer ZZIZZ is not preserved
+basis    VERIFIED_MODULO_CLASSICAL_OBLIGATIONS

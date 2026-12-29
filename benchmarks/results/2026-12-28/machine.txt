@@ -1,0 +1,11 @@
+date: Mon Dec 28 10:32:16 PST 2026
+Intel(R) Core(TM) i5-8257U CPU @ 1.40GHz
+cpus: 8
+memory: 16 GiB
+Python 3.13.0
+qstack: 10cd818
+  ?? overleaf.qstack.ieee/
+backend: pauliverse 0.1.1
+backend: qcec 0.1.1
+backend: quivalence 0.1.2
+stim 1.16.0

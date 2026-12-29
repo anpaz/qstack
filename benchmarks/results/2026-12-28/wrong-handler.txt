@@ -1,0 +1,5 @@
+compilation step refuted: one or more rules were refuted
+  identity   VERIFIED   structural   identical operation graphs
+  gate       REFUTED    pauliverse   encoded Bell stabilizer ZZ is not preserved
+  identity   VERIFIED   structural   identical operation graphs
+  identity   VERIFIED   structural   identical operation graphs
