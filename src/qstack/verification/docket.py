@@ -427,7 +427,7 @@ def _available_backends(report: VerificationReport | None) -> str:
     if report is None:
         return ""
     available = ", ".join(report.available_backends or ())
-    return f'<p><strong>Available rule backends</strong> {escape(available or "Not recorded")}</p>'
+    return f'<p><strong>Available rule verifiers</strong> {escape(available or "Not recorded")}</p>'
 
 
 def _mask(word: str) -> str:

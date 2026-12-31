@@ -670,7 +670,7 @@ def test_the_docket_overlays_the_report_of_a_checked_step(tmp_path, monkeypatch)
     assert "<strong>Verifier</strong>" not in witness_only
     assert "Rule verdicts" not in witness_only
     assert "Rule backends used" not in witness_only
-    assert "Available rule backends" not in witness_only
+    assert "Available rule verifiers" not in witness_only
     assert ">✓ alloc</text>" not in witness_only
     assert generate_docket(result.artifact_path, witness_only=True) is None
 
@@ -682,7 +682,7 @@ def test_the_docket_overlays_the_report_of_a_checked_step(tmp_path, monkeypatch)
     annotated = output.read_text()
     assert "<strong>Verifier</strong> structural" in annotated
     assert "Rule backends used" not in annotated
-    assert "<strong>Available rule backends</strong> structural, quivalence, pauliverse, qcec</p>" in annotated
+    assert "<strong>Available rule verifiers</strong> structural, quivalence, pauliverse, qcec</p>" in annotated
     assert "no configured rule backend supports identity encodings" in annotated
     assert "claim graph matches both kernels" in annotated
     assert '<strong>Step verdict</strong> <span class="status unsupported">UNSUPPORTED</span>' in annotated
