@@ -1,0 +1,27 @@
+  source returned (1, 1, 0, 1) in 20 shots
+width=4 layers=4 distance=3 t_gates=16 physical_data_qubits=52 atom_gates=5832 cache=cold pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=10 claims=152 compile_s=0.066 check_s=0.078
+width=4 layers=4 distance=3 t_gates=16 physical_data_qubits=52 atom_gates=5832 cache=cold pass=qstack.inject-syndrome-extraction status=VERIFIED rules=13 claims=383 compile_s=0.086 check_s=0.059
+width=4 layers=4 distance=3 t_gates=16 physical_data_qubits=52 atom_gates=5832 cache=cold pass=qstack.surface-code status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=13 claims=383 compile_s=2.605 check_s=1.006
+width=4 layers=4 distance=3 t_gates=16 physical_data_qubits=52 atom_gates=5832 cache=cold pass=qstack.cliffords-to-atoms status=VERIFIED rules=39 claims=6439 compile_s=8.203 check_s=3.201
+width=4 layers=4 distance=3 t_gates=16 physical_data_qubits=52 atom_gates=5832 cache=warm pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=10 claims=152 compile_s=0.069 check_s=0.046
+width=4 layers=4 distance=3 t_gates=16 physical_data_qubits=52 atom_gates=5832 cache=warm pass=qstack.inject-syndrome-extraction status=VERIFIED rules=13 claims=383 compile_s=0.101 check_s=0.061
+width=4 layers=4 distance=3 t_gates=16 physical_data_qubits=52 atom_gates=5832 cache=warm pass=qstack.surface-code status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=13 claims=383 compile_s=2.929 check_s=1.067
+width=4 layers=4 distance=3 t_gates=16 physical_data_qubits=52 atom_gates=5832 cache=warm pass=qstack.cliffords-to-atoms status=VERIFIED rules=39 claims=6439 compile_s=8.685 check_s=3.32
+  source returned (1, 1, 0, 1) in 20 shots
+width=4 layers=4 distance=5 t_gates=16 physical_data_qubits=164 atom_gates=18539 cache=cold pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=10 claims=152 compile_s=0.077 check_s=0.059
+width=4 layers=4 distance=5 t_gates=16 physical_data_qubits=164 atom_gates=18539 cache=cold pass=qstack.inject-syndrome-extraction status=VERIFIED rules=13 claims=383 compile_s=0.105 check_s=0.067
+width=4 layers=4 distance=5 t_gates=16 physical_data_qubits=164 atom_gates=18539 cache=cold pass=qstack.surface-code status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=13 claims=383 compile_s=17.325 check_s=5.012
+width=4 layers=4 distance=5 t_gates=16 physical_data_qubits=164 atom_gates=18539 cache=cold pass=qstack.cliffords-to-atoms status=VERIFIED rules=95 claims=20755 compile_s=58.357 check_s=21.806
+width=4 layers=4 distance=5 t_gates=16 physical_data_qubits=164 atom_gates=18539 cache=warm pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=10 claims=152 compile_s=0.064 check_s=0.048
+width=4 layers=4 distance=5 t_gates=16 physical_data_qubits=164 atom_gates=18539 cache=warm pass=qstack.inject-syndrome-extraction status=VERIFIED rules=13 claims=383 compile_s=0.088 check_s=0.056
+width=4 layers=4 distance=5 t_gates=16 physical_data_qubits=164 atom_gates=18539 cache=warm pass=qstack.surface-code status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=13 claims=383 compile_s=16.537 check_s=4.561
+width=4 layers=4 distance=5 t_gates=16 physical_data_qubits=164 atom_gates=18539 cache=warm pass=qstack.cliffords-to-atoms status=VERIFIED rules=95 claims=20755 compile_s=55.134 check_s=31.513
+  source returned (1, 1, 0, 1) in 20 shots
+width=4 layers=4 distance=7 t_gates=16 physical_data_qubits=340 atom_gates=38942 cache=cold pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=10 claims=152 compile_s=0.07 check_s=0.096
+width=4 layers=4 distance=7 t_gates=16 physical_data_qubits=340 atom_gates=38942 cache=cold pass=qstack.inject-syndrome-extraction status=VERIFIED rules=13 claims=383 compile_s=0.113 check_s=0.069
+width=4 layers=4 distance=7 t_gates=16 physical_data_qubits=340 atom_gates=38942 cache=cold pass=qstack.surface-code status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=13 claims=383 compile_s=73.685 check_s=20.096
+width=4 layers=4 distance=7 t_gates=16 physical_data_qubits=340 atom_gates=38942 cache=cold pass=qstack.cliffords-to-atoms status=VERIFIED rules=183 claims=43335 compile_s=232.709 check_s=90.762
+width=4 layers=4 distance=7 t_gates=16 physical_data_qubits=340 atom_gates=38942 cache=warm pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=10 claims=152 compile_s=0.061 check_s=0.058
+width=4 layers=4 distance=7 t_gates=16 physical_data_qubits=340 atom_gates=38942 cache=warm pass=qstack.inject-syndrome-extraction status=VERIFIED rules=13 claims=383 compile_s=0.082 check_s=0.051
+width=4 layers=4 distance=7 t_gates=16 physical_data_qubits=340 atom_gates=38942 cache=warm pass=qstack.surface-code status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=13 claims=383 compile_s=62.29 check_s=16.071
+width=4 layers=4 distance=7 t_gates=16 physical_data_qubits=340 atom_gates=38942 cache=warm pass=qstack.cliffords-to-atoms status=VERIFIED rules=183 claims=43335 compile_s=227.179 check_s=119.737

@@ -1,0 +1,7 @@
+N=3233 a=3 general: 24 phase bits, 43 qubits at once, 70560 Toffolis per run, 23184 lines of Syrup
+arithmetic: 14 distinct multiplications, right on all 6466 inputs
+modulus=3233 base=3 form=general code=steane distance=3 qubits=43 toffolis=70560 atom_gates=821913 cache=cold pass=qstack.ccx-to-clifford-t status=VERIFIED rules=393 claims=23250 compile_s=16.098 check_s=9.766 semantic=1
+modulus=3233 base=3 form=general code=steane distance=3 qubits=43 toffolis=70560 atom_gates=821913 cache=cold pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=392 claims=23270 compile_s=12.149 check_s=7.988 semantic=1
+modulus=3233 base=3 form=general code=steane distance=3 qubits=43 toffolis=70560 atom_gates=821913 cache=cold pass=qstack.inject-syndrome-extraction status=VERIFIED rules=394 claims=58595 compile_s=22.459 check_s=13.938 semantic=1
+modulus=3233 base=3 form=general code=steane distance=3 qubits=43 toffolis=70560 atom_gates=821913 cache=cold pass=qstack.steane status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=394 claims=58595 compile_s=242.785 check_s=89.85 semantic=9
+modulus=3233 base=3 form=general code=steane distance=3 qubits=43 toffolis=70560 atom_gates=821913 cache=cold pass=qstack.cliffords-to-atoms status=VERIFIED rules=408 claims=567400 compile_s=671.375 check_s=396.828 semantic=6

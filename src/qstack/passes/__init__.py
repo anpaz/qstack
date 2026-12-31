@@ -9,6 +9,7 @@ from qstack.passes.base import (
     PassError,
 )
 from qstack.passes.contracts import QubitGroup, Replacement
+from qstack.passes.ccx2clifford_t import CcxToCliffordTLowering, lower_ccx_to_clifford_t
 from qstack.passes.clifford_peephole import (
     CliffordPeepholeOptimization,
     optimize_cliffords,
@@ -43,6 +44,7 @@ from qstack.passes.toy2clifford_t import (
 )
 
 __all__ = [
+    "CcxToCliffordTLowering",
     "CliffordPeepholeOptimization",
     "CliffordsToAtomsLowering",
     "CliffordsToH2Lowering",
@@ -63,6 +65,7 @@ __all__ = [
     "TInjectionLowering",
     "ToyToCliffordTLowering",
     "inject_syndrome_extraction",
+    "lower_ccx_to_clifford_t",
     "lower_cliffords_to_atoms",
     "lower_cliffords_to_h2",
     "lower_rep3_bit",

@@ -1,0 +1,11 @@
+date: Wed Dec 30 2026
+Intel(R) Core(TM) i5-8257U CPU @ 1.40GHz
+cpus: 8
+memory: 16 GiB
+Python 3.13.0
+qstack: 336d8bc, with quops.py and semantic_checks.py uncommitted; the shor-* runs and code-size.txt also with shor.py and the ccx gate and pass uncommitted
+  ?? overleaf.qstack.ieee/
+backend: pauliverse 0.1.1
+backend: qcec 0.1.1
+backend: quivalence 0.1.2
+stim 1.16.0

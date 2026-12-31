@@ -1,6 +1,6 @@
 """The Steane pass with the circuit that measures its first check changed in three ways.
 
-Thesis: Section "The checker catches errors" (Chapter 10).  The first check
+Thesis: Section "The checker catches errors" (Chapter 9).  The first check
 of the Steane code is Z on qubits 0, 1, 3 and 4.
 
 - ``drop``: the circuit leaves qubit 4 out.  Refuted.

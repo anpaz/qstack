@@ -1,0 +1,22 @@
+N=21 a=2 general: 10 phase bits, 22 qubits at once, 5250 Toffolis per run, 701 lines of Syrup
+arithmetic: 10 multiplications, 42 basis states each, 0 wrong
+modulus=21 base=2 form=general code=steane distance=3 qubits=22 toffolis=5250 atom_gates=21631 cache=cold pass=qstack.ccx-lowering status=VERIFIED rules=44 claims=836 compile_s=0.577 check_s=1.016
+modulus=21 base=2 form=general code=steane distance=3 qubits=22 toffolis=5250 atom_gates=21631 cache=cold pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=43 claims=856 compile_s=0.44 check_s=0.196
+modulus=21 base=2 form=general code=steane distance=3 qubits=22 toffolis=5250 atom_gates=21631 cache=cold pass=qstack.inject-syndrome-extraction status=VERIFIED rules=45 claims=1796 compile_s=0.672 check_s=0.333
+modulus=21 base=2 form=general code=steane distance=3 qubits=22 toffolis=5250 atom_gates=21631 cache=cold pass=qstack.steane status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=45 claims=1796 compile_s=6.371 check_s=2.331
+modulus=21 base=2 form=general code=steane distance=3 qubits=22 toffolis=5250 atom_gates=21631 cache=cold pass=qstack.cliffords-to-atoms status=VERIFIED rules=59 claims=16115 compile_s=16.401 check_s=6.556
+modulus=21 base=2 form=general code=steane distance=3 qubits=22 toffolis=5250 atom_gates=21631 cache=warm pass=qstack.ccx-lowering status=VERIFIED rules=44 claims=836 compile_s=0.551 check_s=0.236
+modulus=21 base=2 form=general code=steane distance=3 qubits=22 toffolis=5250 atom_gates=21631 cache=warm pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=43 claims=856 compile_s=0.435 check_s=0.197
+modulus=21 base=2 form=general code=steane distance=3 qubits=22 toffolis=5250 atom_gates=21631 cache=warm pass=qstack.inject-syndrome-extraction status=VERIFIED rules=45 claims=1796 compile_s=0.604 check_s=0.297
+modulus=21 base=2 form=general code=steane distance=3 qubits=22 toffolis=5250 atom_gates=21631 cache=warm pass=qstack.steane status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=45 claims=1796 compile_s=6.674 check_s=2.292
+modulus=21 base=2 form=general code=steane distance=3 qubits=22 toffolis=5250 atom_gates=21631 cache=warm pass=qstack.cliffords-to-atoms status=VERIFIED rules=59 claims=16115 compile_s=17.458 check_s=6.234
+modulus=21 base=2 form=general code=surface distance=3 qubits=22 toffolis=5250 atom_gates=30849 cache=cold pass=qstack.ccx-lowering status=VERIFIED rules=44 claims=836 compile_s=0.553 check_s=0.285
+modulus=21 base=2 form=general code=surface distance=3 qubits=22 toffolis=5250 atom_gates=30849 cache=cold pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=43 claims=856 compile_s=0.472 check_s=0.206
+modulus=21 base=2 form=general code=surface distance=3 qubits=22 toffolis=5250 atom_gates=30849 cache=cold pass=qstack.inject-syndrome-extraction status=VERIFIED rules=45 claims=1796 compile_s=0.709 check_s=0.372
+modulus=21 base=2 form=general code=surface distance=3 qubits=22 toffolis=5250 atom_gates=30849 cache=cold pass=qstack.surface-code status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=45 claims=1796 compile_s=16.611 check_s=4.816
+modulus=21 base=2 form=general code=surface distance=3 qubits=22 toffolis=5250 atom_gates=30849 cache=cold pass=qstack.cliffords-to-atoms status=VERIFIED rules=72 claims=28610 compile_s=40.269 check_s=16.281
+modulus=21 base=2 form=general code=surface distance=3 qubits=22 toffolis=5250 atom_gates=30849 cache=warm pass=qstack.ccx-lowering status=VERIFIED rules=44 claims=836 compile_s=0.524 check_s=0.228
+modulus=21 base=2 form=general code=surface distance=3 qubits=22 toffolis=5250 atom_gates=30849 cache=warm pass=qstack.t-injection status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=43 claims=856 compile_s=0.409 check_s=0.181
+modulus=21 base=2 form=general code=surface distance=3 qubits=22 toffolis=5250 atom_gates=30849 cache=warm pass=qstack.inject-syndrome-extraction status=VERIFIED rules=45 claims=1796 compile_s=0.569 check_s=0.286
+modulus=21 base=2 form=general code=surface distance=3 qubits=22 toffolis=5250 atom_gates=30849 cache=warm pass=qstack.surface-code status=VERIFIED_MODULO_CLASSICAL_OBLIGATIONS rules=45 claims=1796 compile_s=14.791 check_s=4.444
+modulus=21 base=2 form=general code=surface distance=3 qubits=22 toffolis=5250 atom_gates=30849 cache=warm pass=qstack.cliffords-to-atoms status=VERIFIED rules=72 claims=28610 compile_s=38.83 check_s=17.296

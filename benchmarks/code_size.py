@@ -1,7 +1,7 @@
 """qstack's code by its role in the guarantee, and the sizes of the passes, in lines.
 
 Thesis: Table "tab:impl-trusted" and the pass sizes of Section "Writing a pass"
-(Chapter 9).  A line counts if it is not blank and not only a comment
+(Chapter 8).  A line counts if it is not blank and not only a comment
 (``#`` in Python and ``//`` in the grammar); docstrings count.
 
     python benchmarks/code_size.py

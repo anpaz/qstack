@@ -1,6 +1,6 @@
 """Programs compiled across layers, every step checked: the numbers of Section "Verified compilation across layers".
 
-Thesis: Chapter 10.  Three pipelines, each with an empty verdict cache:
+Thesis: Chapter 9.  Three pipelines, each with an empty verdict cache:
 
 - ``steane``: ``prepare_one`` from ``toy`` gates through T-injection and the
   Steane code to ``atoms`` gates and, from the same encoded program, to ``h2``

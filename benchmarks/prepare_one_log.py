@@ -1,6 +1,6 @@
 """The step log of prepare_one from toy gates through the Steane code to atoms gates, with no cached verdicts.
 
-Thesis: Table "tab:impl-log" (Chapter 9).  Prints one row per step: the pass,
+Thesis: Table "tab:impl-log" (Chapter 8).  Prints one row per step: the pass,
 its verdict, its number of rules, and the seconds it took to compile and to
 check the step.  Times vary from machine to machine and run to run.
 

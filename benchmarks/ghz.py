@@ -1,6 +1,6 @@
 """GHZ states through the surface code to atoms gates, at growing distance and number of patches.
 
-Thesis: Section "Scale" (Chapter 10), and the cost measurements of Section
+Thesis: Section "Scale" (Chapter 9), and the cost measurements of Section
 "Cost".  Each qubit of the program becomes one surface-code patch, and the
 CNOTs between patches are transversal.  Each size is compiled with an empty
 verdict cache and, with ``--warm``, again with the verdicts the first run left.

@@ -1,6 +1,6 @@
 """How long Pauliverse takes to check the encoder kernel of the surface code at growing distance.
 
-Thesis: Section "Checking a step" (Chapter 9), on how magic states are built.
+Thesis: Section "Checking a step" (Chapter 8), on how magic states are built.
 A program with one T gate goes through T-injection and the surface code, which
 prepares the magic state on one qubit and calls an encoder kernel it adds.
 For each distance, the script projects the step's encoder rule as the checker

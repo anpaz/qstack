@@ -1,0 +1,17 @@
+width,layers,distance,t_gates,physical_data_qubits,atom_gates,cache,pass,status,rules,claims,compile_s,check_s
+8,4,3,42,104,11611,cold,qstack.t-injection,VERIFIED_MODULO_CLASSICAL_OBLIGATIONS,10,304,0.121,0.137
+8,4,3,42,104,11611,cold,qstack.inject-syndrome-extraction,VERIFIED,13,803,0.169,0.104
+8,4,3,42,104,11611,cold,qstack.surface-code,VERIFIED_MODULO_CLASSICAL_OBLIGATIONS,13,803,5.062,1.818
+8,4,3,42,104,11611,cold,qstack.cliffords-to-atoms,VERIFIED,39,13085,15.024,5.58
+8,8,3,64,104,19278,cold,qstack.t-injection,VERIFIED_MODULO_CLASSICAL_OBLIGATIONS,10,511,0.194,0.119
+8,8,3,64,104,19278,cold,qstack.inject-syndrome-extraction,VERIFIED,13,1337,0.287,0.163
+8,8,3,64,104,19278,cold,qstack.surface-code,VERIFIED_MODULO_CLASSICAL_OBLIGATIONS,13,1337,9.528,2.949
+8,8,3,64,104,19278,cold,qstack.cliffords-to-atoms,VERIFIED,39,21871,26.356,8.447
+8,16,3,134,104,39543,cold,qstack.t-injection,VERIFIED_MODULO_CLASSICAL_OBLIGATIONS,10,1040,0.4,0.209
+8,16,3,134,104,39543,cold,qstack.inject-syndrome-extraction,VERIFIED,13,2739,0.567,0.319
+8,16,3,134,104,39543,cold,qstack.surface-code,VERIFIED_MODULO_CLASSICAL_OBLIGATIONS,13,2739,19.056,5.821
+8,16,3,134,104,39543,cold,qstack.cliffords-to-atoms,VERIFIED,39,44578,52.654,19.911
+8,32,3,258,104,76274,cold,qstack.t-injection,VERIFIED_MODULO_CLASSICAL_OBLIGATIONS,10,1978,0.74,0.391
+8,32,3,258,104,76274,cold,qstack.inject-syndrome-extraction,VERIFIED,13,5239,1.092,0.602
+8,32,3,258,104,76274,cold,qstack.surface-code,VERIFIED_MODULO_CLASSICAL_OBLIGATIONS,13,5239,37.366,10.929
+8,32,3,258,104,76274,cold,qstack.cliffords-to-atoms,VERIFIED,39,85131,103.084,38.772

@@ -1,6 +1,6 @@
 """A lowering to atoms whose handler for ``x`` returns one ``sx`` instead of two.
 
-Thesis: Section "Writing a pass" (Chapter 9).  The pass raises
+Thesis: Section "Writing a pass" (Chapter 8).  The pass raises
 VerificationError when it lowers a program with an ``x``; the report gives
 the rule for ``x`` as refuted by Pauliverse and every other rule as verified.
 

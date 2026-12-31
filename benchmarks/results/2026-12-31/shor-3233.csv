@@ -1,0 +1,6 @@
+modulus,base,form,code,distance,qubits,toffolis,atom_gates,cache,pass,status,rules,claims,compile_s,check_s,semantic
+3233,3,general,steane,3,43,70560,821913,cold,qstack.ccx-to-clifford-t,VERIFIED,393,23250,16.098,9.766,1
+3233,3,general,steane,3,43,70560,821913,cold,qstack.t-injection,VERIFIED_MODULO_CLASSICAL_OBLIGATIONS,392,23270,12.149,7.988,1
+3233,3,general,steane,3,43,70560,821913,cold,qstack.inject-syndrome-extraction,VERIFIED,394,58595,22.459,13.938,1
+3233,3,general,steane,3,43,70560,821913,cold,qstack.steane,VERIFIED_MODULO_CLASSICAL_OBLIGATIONS,394,58595,242.785,89.85,9
+3233,3,general,steane,3,43,70560,821913,cold,qstack.cliffords-to-atoms,VERIFIED,408,567400,671.375,396.828,6

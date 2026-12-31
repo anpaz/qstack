@@ -1,0 +1,3 @@
+peephole-ss: compiled with no backend (UNSUPPORTED), outcomes {(0,): 100}
+peephole-ss: REFUTED, 1 of 5 rules; the others {'VERIFIED': 4}
+  gate rule, by pauliverse: encoded Bell stabilizer XX is not preserved

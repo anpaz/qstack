@@ -1,0 +1,28 @@
+shor N=15 a=2 steane
+  qstack.ccx-lowering                  claims=189    rules=23   semantic=1   []
+  qstack.t-injection                   claims=209    rules=22   semantic=1   ['t_injection.2:correction']
+  qstack.inject-syndrome-extraction    claims=450    rules=24   semantic=1   []
+  qstack.steane                        claims=450    rules=24   semantic=9   ['steane.4:decode', 'steane.4:fix_check']
+  qstack.cliffords-to-atoms            claims=4217   rules=38   semantic=6   []
+  total: claims=5515 rules=131 semantic=18 obligations=3
+shor N=15 a=2 surface
+  qstack.ccx-lowering                  claims=189    rules=23   semantic=1   []
+  qstack.t-injection                   claims=209    rules=22   semantic=1   ['t_injection.2:correction']
+  qstack.inject-syndrome-extraction    claims=450    rules=24   semantic=1   []
+  qstack.surface-code                  claims=450    rules=24   semantic=9   ['surface_d3.4:fix_check', 'surface_d3.4:read_z']
+  qstack.cliffords-to-atoms            claims=7042   rules=51   semantic=7   []
+  total: claims=8340 rules=144 semantic=19 obligations=3
+shor N=21 a=2 steane
+  qstack.ccx-lowering                  claims=836    rules=44   semantic=1   []
+  qstack.t-injection                   claims=856    rules=43   semantic=1   ['t_injection.2:correction']
+  qstack.inject-syndrome-extraction    claims=1796   rules=45   semantic=1   []
+  qstack.steane                        claims=1796   rules=45   semantic=9   ['steane.4:decode', 'steane.4:fix_check']
+  qstack.cliffords-to-atoms            claims=16115  rules=59   semantic=6   []
+  total: claims=21399 rules=236 semantic=18 obligations=3
+shor N=21 a=2 surface
+  qstack.ccx-lowering                  claims=836    rules=44   semantic=1   []
+  qstack.t-injection                   claims=856    rules=43   semantic=1   ['t_injection.2:correction']
+  qstack.inject-syndrome-extraction    claims=1796   rules=45   semantic=1   []
+  qstack.surface-code                  claims=1796   rules=45   semantic=9   ['surface_d3.4:fix_check', 'surface_d3.4:read_z']
+  qstack.cliffords-to-atoms            claims=28610  rules=72   semantic=7   []
+  total: claims=33894 rules=249 semantic=19 obligations=3

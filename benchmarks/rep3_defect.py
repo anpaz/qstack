@@ -1,6 +1,6 @@
 """qstack's bit-flip repetition code lowers H to H on each copy, which is not a logical H.
 
-Thesis: Section "The checker catches errors" (Chapter 10), and bug Q2 in the
+Thesis: Section "The checker catches errors" (Chapter 9), and bug Q2 in the
 thesis notes.  On the repeat-until-success program of ``examples/5.compile.ipynb``,
 which uses H, the program compiled with no rule backend returns 1 on every
 shot, as the source does, so a test of its outcomes passes.  With the

@@ -1,12 +1,14 @@
 """Passes broken on purpose, each in one place, and what the checker says about each.
 
-Thesis: Section "The checker catches errors" (Chapter 10).  Each case changes
+Thesis: Section "The checker catches errors" (Chapter 9).  Each case changes
 one thing in one pass, compiles a small program with it, and prints the step's
 verdict and, for each refuted rule, its kind, the backend that refuted it and
-its message.  Two cases print the outcomes of the broken program compiled with
-no backend, to show that a test of its outcomes passes.
+its message.  Three cases also print the outcomes of the broken program
+compiled with no backend: a test of them passes for ``steane-s`` and fails for
+``t-correction-z`` and ``peephole-ss``.
 
 - ``steane-s``: the Steane pass applies S to each qubit, which is S† on the code.
+- ``peephole-ss``: the peephole optimizer removes ``s; s``, as it does ``z; z``, instead of merging it into ``z``.
 - ``t-correction-z``: T-injection corrects outcome 1 with Z instead of S.
 - ``t-tags-swapped``: T-injection tags its correction to run on outcome 0.
 - ``encoder-short``: the encoder of the Steane code loses its last gate.
@@ -16,7 +18,7 @@ no backend, to show that a test of its outcomes passes.
 - ``preparation-destabilizer``: the surface code prepares logical zero fixing each X check
   with the next check's destabilizer.
 
-The wrong handler of Chapter 9 is ``wrong_handler.py``, and the wrong check
+The wrong handler of Chapter 8 is ``wrong_handler.py``, and the wrong check
 circuits are ``wrong_syndrome_extraction.py``.
 
     python benchmarks/broken_passes.py [case ...]
@@ -24,21 +26,24 @@ circuits are ``wrong_syndrome_extraction.py``.
 
 import sys
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from functools import cached_property
 from unittest import mock
 
 import qstack.passes.base as base
+import qstack.passes.clifford_peephole as clifford_peephole
 import qstack.passes.stabilizer_code as stabilizer_code
 import qstack.passes.t_injection as t_injection
 import qstack.verification.verifier as verifier
-from qstack.dialect.cliffords import ZOp
+from qstack.dialect.cliffords import SOp, ZOp
 from qstack.passes import (
     inject_syndrome_extraction,
     lower_steane,
     lower_t_injection,
+    optimize_cliffords,
 )
+from qstack.passes.clifford_peephole import CliffordPeepholeOptimization
 from qstack.passes.contracts import FIXUP_CASES
 from qstack.passes.steane import SteaneLowering
 from qstack.passes.surface_code import SurfaceCodeLowering
@@ -89,6 +94,18 @@ class SurfaceShiftedXFixes(SurfaceCodeLowering):
         return replace(checks, destabilizers=shifted(checks.destabilizers, indices))
 
 
+@contextmanager
+def s_cancels():
+    """The peephole optimizer with S among the gates that are their own inverse, and no ``s; s`` to ``z`` case."""
+    cancel = (*CliffordPeepholeOptimization._CANCEL, SOp)
+    no_operation = type("NoOperation", (), {})
+    with (
+        mock.patch.object(CliffordPeepholeOptimization, "_CANCEL", cancel),
+        mock.patch.object(clifford_peephole, "SOp", no_operation),
+    ):
+        yield
+
+
 def swapped(tags):
     """The tags with the two fixup cases exchanged: ``fixup`` on 0 and ``done`` on 1."""
     other = dict(zip(FIXUP_CASES, reversed(FIXUP_CASES)))
@@ -127,6 +144,11 @@ CASES = {
         mock.patch.object(SteaneLowering, "_lower_s", SteaneLowering._lower_one_qubit),
         steane(compile_syrup(HSSH)),
         7,
+    ),
+    "peephole-ss": (
+        s_cancels(),
+        lambda registry: optimize_cliffords(compile_syrup(HSSH)),
+        1,
     ),
     "t-correction-z": (
         mock.patch.object(t_injection, "SOp", ZOp),
