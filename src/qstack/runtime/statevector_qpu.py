@@ -69,12 +69,10 @@ class StateVectorQPU:
         unitary = gate.op.unitary()
         name = self._semantic_cache_key(gate.op)
         qubits = list(gate.qubits)
-        if len(qubits) == 2:
-            # qsharp.noisy_simulator expects qubit list with target first when
-            # the operation matrix is written in standard "control ⊗ target"
-            # tensor order with little-endian wire indexing. The evaluator
-            # passes qubits in operation operand order.
-            qubits = [qubits[1], qubits[0]]
+        # qsharp.noisy_simulator indexes wires little-endian, while a matrix
+        # is written with operand 0 as the most significant ("control ⊗
+        # target"), and the evaluator passes qubits in operand order.
+        qubits.reverse()
         self.apply_unitary(name, unitary, qubits)
 
     def apply_unitary(self, name: str, unitary: np.ndarray, qubits: list[int]) -> None:

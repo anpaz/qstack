@@ -127,8 +127,6 @@ class ModuleEvaluator:
         if len(operands) != len(results):
             raise RuntimeError(f"evaluator: gate {op.name} must thread one result per operand")
         qubits = tuple(env.pop(value) for value in operands)
-        if len(qubits) not in {1, 2}:
-            raise NotImplementedError(f"evaluator: gate {op.name} has unsupported arity {len(qubits)}")
         self._qpu.apply_gate(GateApplication(op=op, qubits=qubits))
         for result, qubit in zip(results, qubits, strict=True):
             env[result] = qubit
